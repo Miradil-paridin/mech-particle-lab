@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MechLab · 机械专业 3D 手势粒子实验室</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Subtle mirrored webcam layer (low opacity behind 3D particles) -->
+      <video id="webcam-video" playsinline autoplay muted></video>
+
+      <!-- Main WebGL2 200k Particle Canvas -->
+      <canvas id="gl-canvas"></canvas>
+
+      <!-- Crisp 2D HUD Canvas: Holographic CAD Reticle + Leader Lines + 21-Keypoint Hand Skeleton -->
+      <canvas id="overlay-canvas"></canvas>
+
+      <!-- Interactive Callout Pills Layer (projected from 3D part anchors) -->
+      <div id="callout-layer" aria-label="机械零件标注"></div>
+
+      <!-- Top-Left Brand Header -->
+      <header id="brand-header" class="glass-fade">
+        <div class="brand-badge">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8" />
+            <path d="M12 2.5V5.2M12 18.8V21.5M2.5 12H5.2M18.8 12H21.5M5.3 5.3L7.2 7.2M16.8 16.8L18.7 18.7M18.7 5.3L16.8 7.2M7.2 16.8L5.3 18.7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <span class="brand-name">MechLab</span>
+            <span class="brand-pill">机械工程 · 200K 粒子</span>
+          </div>
+          <div class="brand-sub">手势驱动的 3D 机械机构可视化实验室</div>
+        </div>
+      </header>
+
+      <!-- Top-Right Performance & Studio Controls -->
+      <div id="top-right-hud" class="glass-fade">
+        <div class="perf-chip" id="perf-chip" title="实时渲染帧率与 GPU 粒子数量">
+          <span class="perf-dot"></span>
+          <span id="perf-fps">60 FPS</span>
+          <span class="perf-sep">·</span>
+          <span id="perf-count">200k</span>
+        </div>
+
+        <button class="icon-btn" id="btn-camera" title="开启/关闭摄像头手势识别 (快捷键 C)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+            <circle cx="12" cy="13" r="3" />
+          </svg>
+          <span class="btn-label" id="camera-btn-label">开启手势</span>
+        </button>
+
+        <div class="recorder-menu-wrap">
+          <button class="icon-btn rec-trigger-btn" id="btn-record-menu" title="抖音 30s 手势视频录制与虚拟手演播">
+            <span class="rec-dot" id="rec-dot"></span>
+            <span class="btn-label" id="rec-btn-label">抖音录制</span>
+          </button>
+          <div class="recorder-popover hidden" id="recorder-popover">
+            <button class="popover-item" id="btn-start-real-rec">
+              <span class="pop-icon">🎥</span>
+              <span class="pop-body">
+                <strong>真人 30s 提词跟拍录制</strong>
+                <small>开启摄像头 + 顶部节拍提词，自动导出视频</small>
+              </span>
+            </button>
+            <button class="popover-item" id="btn-toggle-virtual-hand">
+              <span class="pop-icon">✨</span>
+              <span class="pop-body">
+                <strong id="virtual-hand-menu-title">30s 全息虚拟手势演播</strong>
+                <small>21 关键点虚拟手实时操控三大机械模型</small>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <button class="icon-btn icon-only" id="btn-demo" title="自动演播脚本 (快捷键 Space)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="6 4 20 12 6 20 6 4" />
+          </svg>
+        </button>
+
+        <button class="icon-btn icon-only active" id="btn-labels" title="显示/隐藏结构引线标注 (快捷键 L)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" />
+            <line x1="7" y1="7" x2="7.01" y2="7" />
+          </svg>
+        </button>
+
+        <button class="icon-btn icon-only" id="btn-sound" title="开启/静音机械交互音效 (快捷键 M)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+          </svg>
+        </button>
+
+        <button class="icon-btn icon-only" id="btn-clean" title="录屏纯净模式：收起两侧面板 (快捷键 H)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+
+        <button class="icon-btn icon-only" id="btn-fullscreen" title="全屏录屏展示">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Left Glassmorphic Control & Telemetry Card (Inspired by ice AI) -->
+      <aside id="control-card" class="glass-panel">
+        <div class="card-section header-section">
+          <div class="category-row">
+            <span class="category-pill" id="model-category">机械设计基础</span>
+            <span class="kinematic-badge" id="model-speed-tag">1.0× 实时联动</span>
+          </div>
+          <h1 class="model-title" id="model-title">行星齿轮减速器</h1>
+          <div class="model-pipeline" id="model-pipeline">输入轴 → 太阳轮 → 行星轮组 → 行星架 → 内齿圈</div>
+        </div>
+
+        <div class="card-divider"></div>
+
+        <!-- Live Telemetry Rows -->
+        <div class="card-section telemetry-section">
+          <div class="telemetry-row">
+            <span class="telemetry-label">状态</span>
+            <span class="telemetry-value status-badge" id="state-text">已成形 · 啮合运转</span>
+          </div>
+          <div class="telemetry-row">
+            <span class="telemetry-label">手势</span>
+            <span class="telemetry-value gesture-pill" id="gesture-text">待机（可键鼠操作）</span>
+          </div>
+          <div class="telemetry-row tuner-toggle-row">
+            <span class="telemetry-label">手势参数与速度</span>
+            <button class="inline-toggle-btn" id="btn-toggle-tuner" aria-expanded="false">
+              <span>展开</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Expandable Anti-False-Trigger Gesture Tuning Drawer -->
+          <div id="tuner-drawer" class="tuner-drawer collapsed">
+            <div class="meter-grid">
+              <div class="meter-item">
+                <div class="meter-head">
+                  <span>张开度</span>
+                  <span id="meter-open-val">0.00</span>
+                </div>
+                <div class="meter-track"><div class="meter-fill cyan" id="meter-open-bar"></div></div>
+              </div>
+              <div class="meter-item">
+                <div class="meter-head">
+                  <span>响指脉冲</span>
+                  <span id="meter-snap-val">0.00</span>
+                </div>
+                <div class="meter-track"><div class="meter-fill amber" id="meter-snap-bar"></div></div>
+              </div>
+              <div class="meter-item">
+                <div class="meter-head">
+                  <span>手背朝向</span>
+                  <span id="meter-back-val">掌心</span>
+                </div>
+                <div class="meter-track"><div class="meter-fill violet" id="meter-back-bar"></div></div>
+              </div>
+            </div>
+
+            <div class="slider-group">
+              <label class="slider-row">
+                <span>握拳闭合阈值</span>
+                <span class="slider-num" id="val-fist">0.34</span>
+                <input type="range" id="cfg-fist" min="0.18" max="0.52" step="0.01" value="0.34" />
+              </label>
+              <label class="slider-row">
+                <span>张手拆解阈值</span>
+                <span class="slider-num" id="val-open">0.72</span>
+                <input type="range" id="cfg-open" min="0.55" max="0.90" step="0.01" value="0.72" />
+              </label>
+              <label class="slider-row">
+                <span>响指捏合距离</span>
+                <span class="slider-num" id="val-snap-dist">0.30</span>
+                <input type="range" id="cfg-snap-dist" min="0.16" max="0.46" step="0.01" value="0.30" />
+              </label>
+              <label class="slider-row">
+                <span>响指瞬时速度 (防张手误触)</span>
+                <span class="slider-num" id="val-snap-vel">1.55</span>
+                <input type="range" id="cfg-snap-vel" min="0.80" max="2.80" step="0.05" value="1.55" />
+              </label>
+              <label class="slider-row">
+                <span>防抖保持时长</span>
+                <span class="slider-num" id="val-hold">180ms</span>
+                <input type="range" id="cfg-hold" min="80" max="420" step="10" value="180" />
+              </label>
+              <label class="slider-row">
+                <span>机构运动倍速</span>
+                <span class="slider-num" id="val-speed">1.00×</span>
+                <input type="range" id="cfg-speed" min="0.15" max="2.50" step="0.05" value="1.00" />
+              </label>
+              <label class="slider-row">
+                <span>人像背景透明度</span>
+                <span class="slider-num" id="val-cam-opacity">24%</span>
+                <input type="range" id="cfg-cam-opacity" min="0" max="55" step="1" value="24" />
+              </label>
+              <label class="slider-row">
+                <span>粒子密度档位</span>
+                <span class="slider-num" id="val-particles">20万</span>
+                <input type="range" id="cfg-particles" min="80000" max="200000" step="20000" value="200000" />
+              </label>
+            </div>
+            <div class="tuner-actions">
+              <button class="tiny-btn" id="btn-reset-cfg">恢复推荐阈值</button>
+              <button class="tiny-btn" id="btn-reset-view">重置 3D 视角</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-divider"></div>
+
+        <!-- Contextual Next-Action Guide -->
+        <div class="card-section guide-section">
+          <div class="section-caption">接下来</div>
+          <ul class="guide-list" id="guide-list">
+            <li><span class="g-key">张开手</span><span class="g-sep">—</span><span>分层拆解，查看机械爆炸图</span></li>
+            <li><span class="g-key">反手翻转</span><span class="g-sep">—</span><span>0.22× 慢速讲解与部件剖析</span></li>
+            <li><span class="g-key">打响指</span><span class="g-sep">—</span><span>粒子涡旋重组，切换下一机构</span></li>
+            <li><span class="g-key">双手分合</span><span class="g-sep">—</span><span>空间缩放与自由姿态旋转</span></li>
+          </ul>
+        </div>
+
+        <!-- 2x2 Gesture Status / Quick Trigger Chips -->
+        <div class="action-grid">
+          <button class="action-chip" id="chip-snap" data-action="snap" title="打响指 / 快捷键 N">
+            <span class="chip-dot amber"></span>
+            <span>打响指 · 切换</span>
+          </button>
+          <button class="action-chip active" id="chip-fist" data-action="fist" title="握拳聚合 / 快捷键 F">
+            <span class="chip-dot cyan"></span>
+            <span>握拳 · 聚合</span>
+          </button>
+          <button class="action-chip" id="chip-open" data-action="open" title="张开拆解 / 快捷键 O">
+            <span class="chip-dot emerald"></span>
+            <span>张开 · 拆解</span>
+          </button>
+          <button class="action-chip" id="chip-backhand" data-action="backhand" title="反手慢速讲解 / 快捷键 B">
+            <span class="chip-dot violet"></span>
+            <span>反手 · 讲解</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Floating Mechanical Engineering Principle Micro-Card -->
+      <aside id="principle-card" class="glass-panel hidden" aria-live="polite">
+        <div class="principle-header">
+          <div class="principle-part-meta">
+            <span class="principle-swatch" id="p-swatch"></span>
+            <span class="principle-en" id="p-en">Sun Gear</span>
+          </div>
+          <button class="principle-close" id="btn-close-principle" title="关闭原理卡片">×</button>
+        </div>
+        <h2 class="principle-title" id="p-title">太阳轮 (Z=24)</h2>
+        <p class="principle-desc" id="p-desc"></p>
+
+        <div class="principle-formula-box" id="p-formula-box">
+          <div class="formula-label">核心运动/力学关系</div>
+          <div class="formula-text" id="p-formula"></div>
+        </div>
+
+        <div class="principle-specs" id="p-specs"></div>
+
+        <div class="principle-courses">
+          <div class="courses-label">关联机械专业课程</div>
+          <div class="courses-tags" id="p-courses"></div>
+        </div>
+
+        <div class="principle-footer">
+          <button class="tiny-btn" id="btn-prev-part">← 上一部件</button>
+          <span class="part-counter" id="p-counter">1 / 7</span>
+          <button class="tiny-btn" id="btn-next-part">下一部件 →</button>
+        </div>
+      </aside>
+
+      <!-- Bottom-Center Model Switcher -->
+      <nav id="model-switcher" class="glass-fade" aria-label="机械模型切换">
+        <button class="model-pill active" data-model="0">
+          <span class="pill-dot" style="--dot:#58d5ff"></span>
+          <span>行星齿轮减速器</span>
+        </button>
+        <button class="model-pill" data-model="1">
+          <span class="pill-dot" style="--dot:#ff8f40"></span>
+          <span>四缸往复式内燃机</span>
+        </button>
+        <button class="model-pill" data-model="2">
+          <span class="pill-dot" style="--dot:#c084fc"></span>
+          <span>六轴工业机械臂</span>
+        </button>
+      </nav>
+
+      <!-- Subtle Toast Feedback for Gesture Edges (Snap / Mode Switch / Camera Notice) -->
+      <div id="gesture-toast" class="gesture-toast" aria-live="assertive"></div>
+
+      <!-- 30-Second Real-Hand Director Teleprompter Bar (shown during guided Douyin recording) -->
+      <div id="director-bar" class="director-bar glass-panel hidden" aria-live="polite">
+        <div class="director-top">
+          <div class="director-rec-pill">
+            <span class="rec-dot pulsing"></span>
+            <span>REC</span>
+            <span id="director-timer">00:00 / 00:30</span>
+          </div>
+          <div id="director-cue-now" class="director-cue-now"></div>
+          <button class="director-stop-btn" id="btn-stop-rec">■ 结束保存</button>
+        </div>
+        <div class="director-bottom">
+          <div class="director-progress-track">
+            <div class="director-progress-fill" id="director-progress-fill"></div>
+          </div>
+          <span id="director-cue-next" class="director-cue-next">准备中…</span>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

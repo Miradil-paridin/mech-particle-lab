@@ -1,0 +1,11 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Temp files
+output/_soundtrack.wav
+output/preview_*.jpg
+*.log
+.DS_Store
+.env
+.env.*

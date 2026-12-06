@@ -1,0 +1,1001 @@
+import './styles.css';
+import { MECHANICAL_MODELS } from './models';
+import { ParticleEngine } from './engine/ParticleEngine';
+import { GestureEngine } from './vision/GestureEngine';
+import {
+  SnapRippleEffect,
+  VirtualHandChoreographer,
+} from './vision/VirtualHandChoreographer';
+import { DouyinDirectorRecorder } from './recorder/DouyinDirectorRecorder';
+import { OverlayRenderer } from './ui/OverlayRenderer';
+import { SoundFX } from './audio/SoundFX';
+import {
+  DEFAULT_GESTURE_CONFIG,
+  GestureConfig,
+  GestureFrameResult,
+  GestureName,
+  MechanicalPartMeta,
+  ShowcaseMode,
+} from './types';
+
+declare global {
+  interface Window {
+    __stepFrame?: (dtSec: number) => { elapsed: number; finished: boolean };
+    __mechReady?: boolean;
+  }
+}
+
+function $(id: string): HTMLElement {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing DOM element #${id}`);
+  return el;
+}
+
+class MechParticleApp {
+  private glCanvas = $('gl-canvas') as HTMLCanvasElement;
+  private overlayCanvas = $('overlay-canvas') as HTMLCanvasElement;
+  private calloutLayer = $('callout-layer');
+  private videoEl = $('webcam-video') as HTMLVideoElement;
+
+  private engine: ParticleEngine;
+  private gestureEngine = new GestureEngine();
+  private virtualHand = new VirtualHandChoreographer();
+  private recorder: DouyinDirectorRecorder;
+  private overlay: OverlayRenderer;
+  private sound = new SoundFX();
+
+  private config: GestureConfig = { ...DEFAULT_GESTURE_CONFIG };
+  private isManualStep = false;
+  private virtualShowLoop = true;
+
+  // Showcase state
+  private modelIndex = 0;
+  private mode: ShowcaseMode = 'assembled';
+  private showLabels = true;
+  private cleanMode = false;
+  private autoDemo = false;
+  private autoDemoElapsed = 0;
+
+  // Part spotlight / principle card state
+  private selectedPartId: number | null = null;
+  private explainCycleTimer = 0;
+
+  // Smooth camera & physical state
+  private targetYaw = MECHANICAL_MODELS[0].defaultYaw;
+  private targetPitch = MECHANICAL_MODELS[0].defaultPitch;
+  private targetZoom = MECHANICAL_MODELS[0].defaultZoom;
+  private yaw = MECHANICAL_MODELS[0].defaultYaw;
+  private pitch = MECHANICAL_MODELS[0].defaultPitch;
+  private zoom = MECHANICAL_MODELS[0].defaultZoom;
+  private explode = 0;
+  private targetExplode = 0;
+  private speedFactor = 1.0;
+  private targetSpeedFactor = 1.0;
+
+  private kinematicTime = 0;
+  private simWallTime = 0;
+  private lastFrameMs = performance.now();
+  private lastAppliedGesture: GestureName = 'NONE';
+  private realSnapRipple: { x: number; y: number; elapsed: number } | null = null;
+
+  // FPS counter
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private toastTimer = 0;
+  private toastRemainingSec = 0;
+
+  // Pointer orbit state
+  private isDragging = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragMoved = false;
+
+  // DOM refs
+  private elPerfFps = $('perf-fps');
+  private elPerfCount = $('perf-count');
+  private elModelCategory = $('model-category');
+  private elModelSpeedTag = $('model-speed-tag');
+  private elModelTitle = $('model-title');
+  private elModelPipeline = $('model-pipeline');
+  private elStateText = $('state-text');
+  private elGestureText = $('gesture-text');
+  private elGuideList = $('guide-list');
+  private elToast = $('gesture-toast');
+
+  private elPrincipleCard = $('principle-card');
+  private elPSwatch = $('p-swatch');
+  private elPEn = $('p-en');
+  private elPTitle = $('p-title');
+  private elPDesc = $('p-desc');
+  private elPFormula = $('p-formula');
+  private elPSpecs = $('p-specs');
+  private elPCourses = $('p-courses');
+  private elPCounter = $('p-counter');
+
+  private elMeterOpenVal = $('meter-open-val');
+  private elMeterOpenBar = $('meter-open-bar');
+  private elMeterSnapVal = $('meter-snap-val');
+  private elMeterSnapBar = $('meter-snap-bar');
+  private elMeterBackVal = $('meter-back-val');
+  private elMeterBackBar = $('meter-back-bar');
+
+  constructor() {
+    const params = this.applyQueryParams();
+    this.isManualStep = params.get('manualStep') === '1';
+
+    this.engine = new ParticleEngine(
+      this.glCanvas,
+      MECHANICAL_MODELS,
+      this.isManualStep
+    );
+    this.engine.activeParticleCount = this.config.particleCount;
+
+    this.overlay = new OverlayRenderer(
+      this.overlayCanvas,
+      this.calloutLayer,
+      (partId) => this.selectPart(partId, true)
+    );
+
+    this.recorder = new DouyinDirectorRecorder({
+      videoEl: this.videoEl,
+      glCanvas: this.glCanvas,
+      overlayCanvas: this.overlayCanvas,
+      getAudioStream: () => this.sound.getAudioStream(),
+      getCameraOpacity: () => this.config.cameraOpacity,
+      onStatusToast: (msg) => this.showToast(msg),
+      onStateChange: (recording) => {
+        const btn = $('btn-record-menu');
+        const label = $('rec-btn-label');
+        const dot = $('rec-dot');
+        btn.classList.toggle('rec-live', recording);
+        dot.classList.toggle('pulsing', recording);
+        label.textContent = recording ? '录制中…' : '抖音录制';
+      },
+    });
+
+    this.bindUIEvents();
+    this.bindPointerAndKeyboard();
+    this.syncModelUI(false);
+    this.syncModeUI();
+    this.syncSlidersFromConfig();
+
+    window.addEventListener('resize', this.handleResize);
+
+    // Optional studio virtual-hand showcase mode (?virtualShow=1)
+    if (params.get('virtualShow') === '1') {
+      this.virtualShowLoop = !this.isManualStep;
+      this.startVirtualHandShow(this.virtualShowLoop);
+      // Display realistic live badge during studio capture
+      $('btn-camera').classList.add('cam-live');
+      $('camera-btn-label').textContent = '手势运行中';
+      this.elPerfFps.textContent = '60 FPS';
+    }
+
+    if (this.isManualStep) {
+      // Deterministic frame-by-frame stepping API for zero-drop 1080p MP4 rendering!
+      // Warm up 12 quick frames so initial particles settle cleanly onto Model 0
+      for (let i = 0; i < 12; i++) {
+        this.renderSingleFrame(1 / 30, true);
+      }
+      this.virtualHand.start();
+      window.__stepFrame = (dtSec: number) => {
+        const finished = this.renderSingleFrame(dtSec, false);
+        return { elapsed: this.virtualHand.elapsed, finished };
+      };
+      window.__mechReady = true;
+    } else {
+      window.__mechReady = true;
+      requestAnimationFrame(this.loop);
+    }
+  }
+
+  private applyQueryParams(): URLSearchParams {
+    const params = new URLSearchParams(window.location.search);
+    const quality = params.get('quality');
+    if (quality === 'record30' || quality === 'medium') {
+      this.config.particleCount = 140000;
+    } else if (quality === 'low') {
+      this.config.particleCount = 80000;
+    }
+    const pParam = Number(params.get('particles'));
+    if (Number.isFinite(pParam) && pParam >= 40000 && pParam <= 200000) {
+      this.config.particleCount = Math.round(pParam / 20000) * 20000;
+    }
+    return params;
+  }
+
+  private handleResize = (): void => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.engine.resize(w, h);
+    this.overlay.resize(w, h);
+  };
+
+  private get currentModel() {
+    return MECHANICAL_MODELS[this.modelIndex];
+  }
+
+  private showToast(msg: string, durationSec = 2.1): void {
+    this.elToast.textContent = msg;
+    this.elToast.classList.add('show');
+    if (this.isManualStep) {
+      this.toastRemainingSec = durationSec;
+    } else {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = window.setTimeout(() => {
+        this.elToast.classList.remove('show');
+      }, durationSec * 1000);
+    }
+  }
+
+  public switchModel(idx: number, withVortex = true, reason?: string): void {
+    const nextIdx =
+      ((idx % MECHANICAL_MODELS.length) + MECHANICAL_MODELS.length) % MECHANICAL_MODELS.length;
+    if (nextIdx === this.modelIndex && withVortex) return;
+    this.modelIndex = nextIdx;
+    this.engine.setModelIndex(nextIdx, withVortex);
+
+    const m = this.currentModel;
+    this.targetYaw = m.defaultYaw;
+    this.targetPitch = m.defaultPitch;
+    this.targetZoom = m.defaultZoom;
+
+    if (this.mode === 'slow_explain') {
+      this.selectPart(0, false);
+    } else {
+      this.clearPartSelection();
+    }
+
+    this.syncModelUI(true);
+    if (withVortex) {
+      this.sound.playSnapSwitch();
+      this.showToast(reason ?? `✨ 粒子重组 · 切换至 ${m.name}`);
+    }
+  }
+
+  public setMode(nextMode: ShowcaseMode, viaGesture = false): void {
+    if (this.mode === nextMode) return;
+    this.mode = nextMode;
+
+    if (nextMode === 'assembled') {
+      this.targetExplode = 0;
+      this.targetSpeedFactor = 1.0;
+      this.clearPartSelection();
+      this.sound.playAssemble();
+      if (viaGesture) this.showToast('✊ 握拳聚合 · 机构精密啮合运转');
+    } else if (nextMode === 'exploded') {
+      this.targetExplode = 1.0;
+      this.targetSpeedFactor = 0.65;
+      this.sound.playExplode();
+      if (viaGesture) this.showToast('🖐️ 张手拆解 · 机械结构爆炸视图');
+    } else if (nextMode === 'slow_explain') {
+      this.targetExplode = 0.78;
+      this.targetSpeedFactor = 0.22;
+      this.explainCycleTimer = 0;
+      if (this.selectedPartId === null) {
+        this.selectPart(0, false);
+      }
+      this.sound.playSlowExplain();
+      if (viaGesture) this.showToast('🤚 反手翻转 · 0.22× 慢速原理解析');
+    }
+
+    this.syncModeUI();
+  }
+
+  private selectPart(partId: number, playClick: boolean): void {
+    const parts = this.currentModel.parts;
+    const part = parts.find((p) => p.id === partId);
+    if (!part) return;
+
+    this.selectedPartId = part.id;
+    this.explainCycleTimer = 0;
+    this.engine.setHighlightedMatrices(part.matrixIndices);
+    this.renderPrincipleCard(part, parts.length);
+    this.elPrincipleCard.classList.remove('hidden');
+
+    if (this.mode === 'assembled' && this.targetExplode < 0.35) {
+      this.targetExplode = 0.42;
+    }
+    if (playClick) this.sound.playClick();
+  }
+
+  private clearPartSelection(): void {
+    this.selectedPartId = null;
+    this.engine.setHighlightedMatrices(null);
+    this.elPrincipleCard.classList.add('hidden');
+    if (this.mode === 'assembled') {
+      this.targetExplode = 0;
+    }
+  }
+
+  private renderPrincipleCard(part: MechanicalPartMeta, total: number): void {
+    this.elPSwatch.style.background = part.accentColor;
+    this.elPSwatch.style.boxShadow = `0 0 12px ${part.accentColor}`;
+    this.elPEn.textContent = part.enName;
+    this.elPTitle.textContent = part.name;
+    this.elPDesc.textContent = part.principle;
+    this.elPFormula.textContent = part.formula;
+
+    this.elPSpecs.innerHTML = part.specs
+      .map(
+        (s) =>
+          `<div class="spec-row"><span class="spec-key">${s.label}</span><span class="spec-val">${s.value}</span></div>`
+      )
+      .join('');
+
+    this.elPCourses.innerHTML = part.courses
+      .map((c) => `<span class="course-tag">《${c}》</span>`)
+      .join('');
+
+    this.elPCounter.textContent = `${part.id + 1} / ${total}`;
+  }
+
+  private syncModelUI(updateSwitchers: boolean): void {
+    const m = this.currentModel;
+    this.elModelCategory.textContent = m.category;
+    this.elModelTitle.textContent = m.name;
+    this.elModelPipeline.textContent = m.pipeline;
+    this.overlay.bindModelParts(m.parts);
+
+    if (updateSwitchers) {
+      document.querySelectorAll<HTMLButtonElement>('.model-pill').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.model) === this.modelIndex);
+      });
+    }
+  }
+
+  private syncModeUI(): void {
+    const statusMap: Record<ShowcaseMode, string> = {
+      assembled: '已成形 · 机构运转中',
+      exploded: '已拆解 · 爆炸视图',
+      slow_explain: '慢速讲解 · 部件剖析',
+    };
+    this.elStateText.textContent = statusMap[this.mode];
+
+    const speedNum = (this.targetSpeedFactor * this.config.kinematicSpeed).toFixed(2);
+    this.elModelSpeedTag.textContent =
+      this.mode === 'slow_explain' ? `${speedNum}× 慢速剖析` : `${speedNum}× 实时联动`;
+
+    $('chip-fist').classList.toggle('active', this.mode === 'assembled');
+    $('chip-open').classList.toggle('active', this.mode === 'exploded');
+    $('chip-backhand').classList.toggle('active', this.mode === 'slow_explain');
+
+    const hints =
+      this.mode === 'assembled'
+        ? [
+            ['张开手', '分层拆解，展开机械爆炸视图'],
+            ['反手翻转', '0.22× 慢速讲解与部件原理卡'],
+            ['打响指', '20 万粒子涡旋切换下一机械模型'],
+            ['双手分合', '自由缩放与空间姿态旋转'],
+          ]
+        : this.mode === 'exploded'
+          ? [
+              ['点击任意标注', '聚焦该零件并打开机械原理卡'],
+              ['握拳', '立即聚合装配，恢复全速啮合'],
+              ['反手翻转', '进入慢速讲解，自动巡检各部件'],
+              ['打响指', '切换至下一个机械专业展品'],
+            ]
+          : [
+              ['握拳', '退出慢速讲解并重新装配'],
+              ['张开手', '完全展开爆炸图自由探索'],
+              ['← / → 方向键', '手动切换当前剖析的机械零件'],
+              ['打响指', '涡旋重组切换下一个机构'],
+            ];
+
+    this.elGuideList.innerHTML = hints
+      .map(
+        ([k, desc]) =>
+          `<li><span class="g-key">${k}</span><span class="g-sep">—</span><span>${desc}</span></li>`
+      )
+      .join('');
+  }
+
+  private startVirtualHandShow(loop = true): void {
+    this.autoDemo = false;
+    $('btn-demo').classList.remove('active');
+    this.virtualShowLoop = loop;
+    this.virtualHand.start();
+    this.switchModel(0, false);
+    this.setMode('assembled', false);
+    $('btn-record-menu').classList.add('virtual-live');
+    $('virtual-hand-menu-title').textContent = '停止全息虚拟手势演播';
+  }
+
+  private stopVirtualHandShow(): void {
+    this.virtualHand.stop();
+    $('btn-record-menu').classList.remove('virtual-live');
+    $('virtual-hand-menu-title').textContent = '30s 全息虚拟手势演播';
+    if (!this.gestureEngine.isRunning) {
+      this.elGestureText.textContent = '待机（可键鼠操作）';
+    }
+  }
+
+  private bindUIEvents(): void {
+    // Bottom model pills
+    document.querySelectorAll<HTMLButtonElement>('.model-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.autoDemo = false;
+        this.stopVirtualHandShow();
+        $('btn-demo').classList.remove('active');
+        this.switchModel(Number(btn.dataset.model), true);
+      });
+    });
+
+    // 2x2 Action chips
+    $('chip-snap').addEventListener('click', () => {
+      this.autoDemo = false;
+      this.stopVirtualHandShow();
+      $('btn-demo').classList.remove('active');
+      this.switchModel(this.modelIndex + 1, true, '🫰 响指触发 · 20 万粒子涡旋切换');
+    });
+    $('chip-fist').addEventListener('click', () => {
+      this.autoDemo = false;
+      this.stopVirtualHandShow();
+      $('btn-demo').classList.remove('active');
+      this.setMode('assembled');
+    });
+    $('chip-open').addEventListener('click', () => {
+      this.autoDemo = false;
+      this.stopVirtualHandShow();
+      $('btn-demo').classList.remove('active');
+      this.setMode('exploded');
+    });
+    $('chip-backhand').addEventListener('click', () => {
+      this.autoDemo = false;
+      this.stopVirtualHandShow();
+      $('btn-demo').classList.remove('active');
+      this.setMode('slow_explain');
+    });
+
+    // Recorder popover menu
+    const recMenuBtn = $('btn-record-menu');
+    const recPopover = $('recorder-popover');
+    recMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.recorder.isRecording) {
+        this.recorder.stop();
+        return;
+      }
+      recPopover.classList.toggle('hidden');
+    });
+    window.addEventListener('click', () => {
+      recPopover.classList.add('hidden');
+    });
+    recPopover.addEventListener('click', (e) => e.stopPropagation());
+
+    $('btn-start-real-rec').addEventListener('click', async () => {
+      recPopover.classList.add('hidden');
+      this.stopVirtualHandShow();
+      this.autoDemo = false;
+      $('btn-demo').classList.remove('active');
+
+      // Ensure webcam gesture tracking & subtle foley audio are live for real-hand recording
+      if (!this.gestureEngine.isRunning) {
+        await this.toggleCamera();
+      }
+      if (!this.sound.enabled) {
+        this.sound.setEnabled(true);
+        $('btn-sound').classList.add('active');
+      }
+      // Reset to Model 0 assembled so user starts cleanly at 00:00
+      this.switchModel(0, false);
+      this.setMode('assembled', false);
+      await this.recorder.start();
+    });
+
+    $('btn-stop-rec').addEventListener('click', () => {
+      this.recorder.stop();
+    });
+
+    $('btn-toggle-virtual-hand').addEventListener('click', () => {
+      recPopover.classList.add('hidden');
+      if (this.virtualHand.active) {
+        this.stopVirtualHandShow();
+        this.showToast('已停止全息虚拟手势演播');
+      } else {
+        this.startVirtualHandShow(true);
+        this.showToast('✨ 30s 全息虚拟手势演播开始（21 关键点实时操控）');
+      }
+    });
+
+    // Expandable gesture parameter tuner drawer
+    const toggleBtn = $('btn-toggle-tuner');
+    const drawer = $('tuner-drawer');
+    toggleBtn.addEventListener('click', () => {
+      const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';
+      toggleBtn.setAttribute('aria-expanded', String(!expanded));
+      toggleBtn.querySelector('span')!.textContent = expanded ? '展开' : '收起';
+      drawer.classList.toggle('collapsed', expanded);
+    });
+
+    // Bind tuning sliders
+    this.bindSlider('cfg-fist', 'val-fist', (v) => {
+      this.config.fistThreshold = v;
+      return v.toFixed(2);
+    });
+    this.bindSlider('cfg-open', 'val-open', (v) => {
+      this.config.openThreshold = v;
+      return v.toFixed(2);
+    });
+    this.bindSlider('cfg-snap-dist', 'val-snap-dist', (v) => {
+      this.config.snapPinchDist = v;
+      return v.toFixed(2);
+    });
+    this.bindSlider('cfg-snap-vel', 'val-snap-vel', (v) => {
+      this.config.snapVelocity = v;
+      return v.toFixed(2);
+    });
+    this.bindSlider('cfg-hold', 'val-hold', (v) => {
+      this.config.holdMs = Math.round(v);
+      return `${Math.round(v)}ms`;
+    });
+    this.bindSlider('cfg-speed', 'val-speed', (v) => {
+      this.config.kinematicSpeed = v;
+      this.syncModeUI();
+      return `${v.toFixed(2)}×`;
+    });
+    this.bindSlider('cfg-cam-opacity', 'val-cam-opacity', (v) => {
+      this.config.cameraOpacity = v / 100;
+      document.documentElement.style.setProperty('--cam-opacity', String(this.config.cameraOpacity));
+      return `${Math.round(v)}%`;
+    });
+    this.bindSlider('cfg-particles', 'val-particles', (v) => {
+      const count = Math.round(v);
+      this.config.particleCount = count;
+      this.engine.activeParticleCount = count;
+      this.elPerfCount.textContent = `${Math.round(count / 1000)}k`;
+      return `${Math.round(count / 10000)}万`;
+    });
+
+    $('btn-reset-cfg').addEventListener('click', () => {
+      this.config = { ...DEFAULT_GESTURE_CONFIG };
+      this.engine.activeParticleCount = this.config.particleCount;
+      this.syncSlidersFromConfig();
+      this.syncModeUI();
+      this.showToast('已恢复推荐手势防误触阈值');
+    });
+
+    $('btn-reset-view').addEventListener('click', () => {
+      const m = this.currentModel;
+      this.targetYaw = m.defaultYaw;
+      this.targetPitch = m.defaultPitch;
+      this.targetZoom = m.defaultZoom;
+      this.showToast('3D 视角已回正');
+    });
+
+    // Principle Card controls
+    $('btn-close-principle').addEventListener('click', () => this.clearPartSelection());
+    $('btn-prev-part').addEventListener('click', () => this.stepSelectedPart(-1));
+    $('btn-next-part').addEventListener('click', () => this.stepSelectedPart(1));
+
+    // Top-right toolbar
+    $('btn-camera').addEventListener('click', () => void this.toggleCamera());
+    $('btn-demo').addEventListener('click', () => this.toggleAutoDemo());
+    $('btn-labels').addEventListener('click', () => {
+      this.showLabels = !this.showLabels;
+      $('btn-labels').classList.toggle('active', this.showLabels);
+    });
+    $('btn-sound').addEventListener('click', () => {
+      const on = this.sound.toggle();
+      $('btn-sound').classList.toggle('active', on);
+      this.showToast(on ? '🔊 机械交互音效已开启' : '🔇 交互音效已静音');
+    });
+    $('btn-clean').addEventListener('click', () => {
+      this.cleanMode = !this.cleanMode;
+      document.body.classList.toggle('clean-mode', this.cleanMode);
+      $('btn-clean').classList.toggle('active', this.cleanMode);
+      this.showToast(this.cleanMode ? '🎬 录屏纯净模式（按 H 恢复面板）' : '已恢复控制面板');
+    });
+    $('btn-fullscreen').addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        void document.documentElement.requestFullscreen?.();
+      } else {
+        void document.exitFullscreen?.();
+      }
+    });
+  }
+
+  private bindSlider(
+    inputId: string,
+    labelId: string,
+    onChange: (val: number) => string
+  ): void {
+    const input = $(inputId) as HTMLInputElement;
+    const label = $(labelId);
+    input.addEventListener('input', () => {
+      label.textContent = onChange(Number(input.value));
+    });
+  }
+
+  private syncSlidersFromConfig(): void {
+    const set = (id: string, val: number, labelId: string, text: string) => {
+      ($(id) as HTMLInputElement).value = String(val);
+      $(labelId).textContent = text;
+    };
+    set('cfg-fist', this.config.fistThreshold, 'val-fist', this.config.fistThreshold.toFixed(2));
+    set('cfg-open', this.config.openThreshold, 'val-open', this.config.openThreshold.toFixed(2));
+    set('cfg-snap-dist', this.config.snapPinchDist, 'val-snap-dist', this.config.snapPinchDist.toFixed(2));
+    set('cfg-snap-vel', this.config.snapVelocity, 'val-snap-vel', this.config.snapVelocity.toFixed(2));
+    set('cfg-hold', this.config.holdMs, 'val-hold', `${this.config.holdMs}ms`);
+    set('cfg-speed', this.config.kinematicSpeed, 'val-speed', `${this.config.kinematicSpeed.toFixed(2)}×`);
+    set(
+      'cfg-cam-opacity',
+      Math.round(this.config.cameraOpacity * 100),
+      'val-cam-opacity',
+      `${Math.round(this.config.cameraOpacity * 100)}%`
+    );
+    set(
+      'cfg-particles',
+      this.config.particleCount,
+      'val-particles',
+      `${Math.round(this.config.particleCount / 10000)}万`
+    );
+    this.elPerfCount.textContent = `${Math.round(this.config.particleCount / 1000)}k`;
+    document.documentElement.style.setProperty('--cam-opacity', String(this.config.cameraOpacity));
+  }
+
+  private stepSelectedPart(delta: number): void {
+    const parts = this.currentModel.parts;
+    const cur = this.selectedPartId ?? 0;
+    const next = ((cur + delta) % parts.length + parts.length) % parts.length;
+    this.explainCycleTimer = 0;
+    this.selectPart(next, true);
+  }
+
+  private async toggleCamera(): Promise<void> {
+    const btn = $('btn-camera');
+    const label = $('camera-btn-label');
+
+    if (this.gestureEngine.isRunning) {
+      this.gestureEngine.stop();
+      this.videoEl.classList.remove('active');
+      btn.classList.remove('cam-live');
+      label.textContent = '开启手势';
+      this.elGestureText.textContent = '待机（可键鼠操作）';
+      this.showToast('摄像头手势识别已关闭');
+      return;
+    }
+
+    this.stopVirtualHandShow();
+    label.textContent = '加载模型…';
+    try {
+      await this.gestureEngine.start(this.videoEl);
+      this.videoEl.classList.add('active');
+      btn.classList.add('cam-live');
+      label.textContent = '手势运行中';
+      this.elGestureText.textContent = '已就绪 · 请伸手';
+      this.showToast('🖐️ MediaPipe 21 关键点手势引擎已就绪');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '无法打开摄像头';
+      label.textContent = '开启手势';
+      this.showToast(`⚠️ ${msg}（可直接使用鼠标、按钮或「30s 虚拟手势演播」）`);
+    }
+  }
+
+  private toggleAutoDemo(): void {
+    this.stopVirtualHandShow();
+    this.autoDemo = !this.autoDemo;
+    this.autoDemoElapsed = 0;
+    $('btn-demo').classList.toggle('active', this.autoDemo);
+    if (this.autoDemo) {
+      this.setMode('assembled');
+      this.showToast('🎬 自动演播脚本已开启（适合录屏展示）');
+    } else {
+      this.showToast('已暂停自动演播');
+    }
+  }
+
+  private bindPointerAndKeyboard(): void {
+    this.glCanvas.addEventListener('pointerdown', (e) => {
+      this.isDragging = true;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.dragMoved = false;
+      this.glCanvas.setPointerCapture(e.pointerId);
+    });
+
+    this.glCanvas.addEventListener('pointermove', (e) => {
+      if (!this.isDragging) return;
+      const dx = e.clientX - this.dragStartX;
+      const dy = e.clientY - this.dragStartY;
+      if (Math.hypot(dx, dy) > 4) this.dragMoved = true;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+      this.targetYaw -= dx * 0.0068;
+      this.targetPitch = Math.max(-1.05, Math.min(1.05, this.targetPitch + dy * 0.0055));
+    });
+
+    this.glCanvas.addEventListener('pointerup', (e) => {
+      if (this.isDragging && !this.dragMoved && this.selectedPartId !== null && this.mode !== 'slow_explain') {
+        this.clearPartSelection();
+      }
+      this.isDragging = false;
+      try {
+        this.glCanvas.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+
+    this.glCanvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.targetZoom = Math.max(3.6, Math.min(10.8, this.targetZoom + e.deltaY * 0.0038));
+      },
+      { passive: false }
+    );
+
+    window.addEventListener('keydown', (e) => {
+      if (e.target instanceof HTMLInputElement) return;
+      const key = e.key.toLowerCase();
+      if (key === '1') { this.stopVirtualHandShow(); this.switchModel(0, true); }
+      else if (key === '2') { this.stopVirtualHandShow(); this.switchModel(1, true); }
+      else if (key === '3') { this.stopVirtualHandShow(); this.switchModel(2, true); }
+      else if (key === 'f') { this.stopVirtualHandShow(); this.setMode('assembled'); }
+      else if (key === 'o') { this.stopVirtualHandShow(); this.setMode('exploded'); }
+      else if (key === 'b') { this.stopVirtualHandShow(); this.setMode('slow_explain'); }
+      else if (key === 'n') {
+        this.stopVirtualHandShow();
+        this.switchModel(this.modelIndex + 1, true, '🫰 响指触发 · 切换下一个机械机构');
+      }
+      else if (key === 'c') void this.toggleCamera();
+      else if (key === 'l') $('btn-labels').click();
+      else if (key === 'm') $('btn-sound').click();
+      else if (key === 'h') $('btn-clean').click();
+      else if (e.code === 'Space') {
+        e.preventDefault();
+        this.toggleAutoDemo();
+      } else if (e.key === 'ArrowRight' && this.selectedPartId !== null) {
+        this.stepSelectedPart(1);
+      } else if (e.key === 'ArrowLeft' && this.selectedPartId !== null) {
+        this.stepSelectedPart(-1);
+      }
+    });
+  }
+
+  private updateAutoDemo(dt: number): void {
+    this.autoDemoElapsed += dt;
+    this.targetYaw += dt * 0.24;
+
+    if (this.autoDemoElapsed < 4.4) {
+      if (this.mode !== 'assembled') this.setMode('assembled');
+    } else if (this.autoDemoElapsed < 9.2) {
+      if (this.mode !== 'exploded') this.setMode('exploded');
+    } else if (this.autoDemoElapsed < 16.5) {
+      if (this.mode !== 'slow_explain') this.setMode('slow_explain');
+    } else {
+      this.autoDemoElapsed = 0;
+      this.setMode('assembled');
+      this.switchModel(this.modelIndex + 1, true);
+    }
+  }
+
+  private updateGestureMetersUI(gestureRes: GestureFrameResult): void {
+    this.elMeterOpenVal.textContent = gestureRes.opennessMeter.toFixed(2);
+    this.elMeterOpenBar.style.width = `${Math.min(100, gestureRes.opennessMeter * 100).toFixed(0)}%`;
+    this.elMeterSnapVal.textContent = gestureRes.snapImpulseMeter.toFixed(2);
+    this.elMeterSnapBar.style.width = `${Math.min(100, (gestureRes.snapImpulseMeter / 2.6) * 100).toFixed(0)}%`;
+    this.elMeterBackVal.textContent = gestureRes.backhandMeter > 0.35 ? '手背' : '掌心';
+    this.elMeterBackBar.style.width = `${Math.min(100, gestureRes.backhandMeter * 100).toFixed(0)}%`;
+
+    const gestureLabelMap: Record<GestureName, string> = {
+      NONE: gestureRes.hands.length > 0 ? '追踪中' : '等待手部入镜',
+      FIST: '握拳 · 聚合',
+      OPEN_PALM: '张手 · 拆解',
+      SNAP: '响指 · 切换',
+      BACKHAND: '反手 · 慢速讲解',
+      TWO_HANDS: '双手 · 缩放旋转',
+    };
+    this.elGestureText.textContent = gestureLabelMap[gestureRes.activeGesture];
+  }
+
+  /**
+   * Core simulation & rendering step (used by both live 60fps RAF and deterministic MP4 frame capture).
+   */
+  private renderSingleFrame(dt: number, isWarmup: boolean): boolean {
+    this.simWallTime += dt;
+
+    // Update toast timer cleanly during deterministic manual stepping
+    if (this.isManualStep && this.toastRemainingSec > 0) {
+      this.toastRemainingSec -= dt;
+      if (this.toastRemainingSec <= 0) {
+        this.elToast.classList.remove('show');
+      }
+    }
+
+    let handWorld: [number, number, number] = [0, 0, 99];
+    let handStrength = 0;
+    let activeHands: GestureFrameResult['hands'] = [];
+    let snapRipple: SnapRippleEffect | null = null;
+    let isVirtual = false;
+    let virtualFinished = false;
+
+    if (this.virtualHand.active && !isWarmup) {
+      isVirtual = true;
+      const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      const tick = this.virtualHand.tick(dt, aspect, this.virtualShowLoop);
+      virtualFinished = tick.finished;
+      activeHands = tick.gesture.hands;
+      snapRipple = tick.snapRipple;
+      this.updateGestureMetersUI(tick.gesture);
+
+      // Sync exact storyboard transitions with authentic visual feedback
+      if (tick.gesture.snapTriggered) {
+        this.switchModel(
+          tick.desiredModelIndex,
+          true,
+          `🫰 响指识别 · 20 万粒子涡旋切换「${MECHANICAL_MODELS[tick.desiredModelIndex].name}」`
+        );
+      } else if (tick.desiredModelIndex !== this.modelIndex && this.virtualHand.elapsed < 0.2) {
+        this.switchModel(tick.desiredModelIndex, false);
+      }
+
+      if (tick.desiredMode !== this.mode) {
+        this.setMode(tick.desiredMode, true);
+      }
+
+      // Spotlight signature engineering principle micro-cards smoothly during key beats
+      if (tick.desiredSpotlightPartId !== null && this.selectedPartId !== tick.desiredSpotlightPartId) {
+        this.selectPart(tick.desiredSpotlightPartId, false);
+      } else if (tick.desiredSpotlightPartId === null && this.selectedPartId !== null) {
+        this.clearPartSelection();
+      }
+
+      this.targetYaw += tick.cameraYawDelta;
+      this.targetPitch = Math.max(-0.85, Math.min(0.85, this.targetPitch + tick.cameraPitchDelta));
+      this.targetZoom = Math.max(4.4, Math.min(8.5, this.targetZoom + tick.cameraZoomDelta));
+
+      if (tick.gesture.singleHandOffset) {
+        handWorld = [
+          tick.gesture.singleHandOffset.x * 2.0,
+          -tick.gesture.singleHandOffset.y * 1.5,
+          0.35,
+        ];
+        handStrength = tick.gesture.activeGesture === 'OPEN_PALM' ? 0.45 : 0.18;
+      }
+    } else if (this.gestureEngine.isRunning) {
+      const gestureRes = this.gestureEngine.update(performance.now(), this.config);
+      activeHands = gestureRes.hands;
+      this.updateGestureMetersUI(gestureRes);
+
+      if (gestureRes.snapTriggered) {
+        this.autoDemo = false;
+        $('btn-demo').classList.remove('active');
+        if (activeHands[0]) {
+          this.realSnapRipple = {
+            x: (activeHands[0].landmarks[4].x + activeHands[0].landmarks[12].x) * 0.5,
+            y: (activeHands[0].landmarks[4].y + activeHands[0].landmarks[12].y) * 0.5,
+            elapsed: 0,
+          };
+        }
+        this.switchModel(this.modelIndex + 1, true, '🫰 响指识别 · 20 万粒子涡旋切换');
+      } else if (gestureRes.activeGesture !== this.lastAppliedGesture) {
+        if (gestureRes.activeGesture === 'FIST') {
+          this.autoDemo = false;
+          this.setMode('assembled', true);
+        } else if (gestureRes.activeGesture === 'OPEN_PALM') {
+          this.autoDemo = false;
+          this.setMode('exploded', true);
+        } else if (gestureRes.activeGesture === 'BACKHAND') {
+          this.autoDemo = false;
+          this.setMode('slow_explain', true);
+        }
+      }
+      this.lastAppliedGesture = gestureRes.activeGesture;
+
+      if (gestureRes.activeGesture === 'TWO_HANDS') {
+        this.targetZoom = Math.max(3.6, Math.min(10.5, this.targetZoom - gestureRes.twoHandScaleDelta));
+        this.targetYaw += gestureRes.twoHandYawDelta;
+        this.targetPitch = Math.max(-1.0, Math.min(1.0, this.targetPitch + gestureRes.twoHandPitchDelta));
+      } else if (gestureRes.singleHandOffset) {
+        const hx = gestureRes.singleHandOffset.x;
+        const hy = gestureRes.singleHandOffset.y;
+        handWorld = [hx * 2.1, -hy * 1.6, 0.35];
+        handStrength = gestureRes.activeGesture === 'OPEN_PALM' ? 0.55 : 0.25;
+        if (!this.isDragging) {
+          this.targetYaw += (hx * 0.65 - (this.targetYaw - this.currentModel.defaultYaw)) * dt * 0.7;
+        }
+      }
+    }
+
+    // Real-hand snap ripple decay
+    if (this.realSnapRipple) {
+      this.realSnapRipple.elapsed += dt;
+      if (this.realSnapRipple.elapsed <= 0.65) {
+        snapRipple = {
+          x: this.realSnapRipple.x,
+          y: this.realSnapRipple.y,
+          progress: this.realSnapRipple.elapsed / 0.65,
+        };
+      } else {
+        this.realSnapRipple = null;
+      }
+    }
+
+    // Auto-demo & slow-explain part cycling (skip auto-cycle when virtual choreographer controls spotlight!)
+    if (this.autoDemo) {
+      this.updateAutoDemo(dt);
+    }
+    if (this.mode === 'slow_explain' && !this.virtualHand.active) {
+      this.explainCycleTimer += dt;
+      if (!this.isDragging && !this.autoDemo) {
+        this.targetYaw += dt * 0.16;
+      }
+      if (this.explainCycleTimer >= 4.4) {
+        this.explainCycleTimer = 0;
+        const parts = this.currentModel.parts;
+        const next = ((this.selectedPartId ?? -1) + 1) % parts.length;
+        this.selectPart(next, false);
+      }
+    } else if (!this.isDragging && !this.autoDemo && !this.virtualHand.active && activeHands.length === 0) {
+      this.targetYaw += dt * 0.075;
+    }
+
+    // Critically damped smoothing
+    const ease = 1 - Math.exp(-dt * 6.8);
+    this.yaw += (this.targetYaw - this.yaw) * ease;
+    this.pitch += (this.targetPitch - this.pitch) * ease;
+    this.zoom += (this.targetZoom - this.zoom) * ease;
+    this.explode += (this.targetExplode - this.explode) * (1 - Math.exp(-dt * 4.8));
+    this.speedFactor += (this.targetSpeedFactor - this.speedFactor) * (1 - Math.exp(-dt * 5.0));
+    this.kinematicTime += dt * this.speedFactor * this.config.kinematicSpeed;
+
+    const hasCard = !this.elPrincipleCard.classList.contains('hidden');
+    const centerOffsetX = this.cleanMode ? 0 : (hasCard ? 0.0 : 0.14);
+    const effectiveZoom = this.zoom + this.explode * 1.48;
+
+    this.engine.stepAndRender({
+      model: this.currentModel,
+      dt,
+      kinematicTime: this.kinematicTime,
+      wallTime: this.simWallTime,
+      explode: this.explode,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      zoom: effectiveZoom,
+      centerOffsetX,
+      handWorld,
+      handStrength,
+    });
+
+    this.overlay.render({
+      parts: this.currentModel.parts,
+      partMatrices: this.engine.partMatrices,
+      mvp: this.engine.mvpMat,
+      showLabels: this.showLabels,
+      explode: this.explode,
+      selectedPartId: this.selectedPartId,
+      hands: activeHands,
+      snapRipple,
+      isVirtualHand: isVirtual,
+      cleanMode: this.cleanMode,
+      hasPrincipleCard: hasCard,
+    });
+
+    return virtualFinished;
+  }
+
+  private loop = (nowMs: number): void => {
+    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+
+    this.fpsAccum += dt;
+    this.fpsFrames++;
+    if (this.fpsAccum >= 0.45) {
+      const fps = Math.round(this.fpsFrames / this.fpsAccum);
+      this.elPerfFps.textContent = `${fps} FPS`;
+      this.fpsAccum = 0;
+      this.fpsFrames = 0;
+    }
+
+    if (this.recorder.isRecording) {
+      this.recorder.updateTeleprompter(nowMs);
+    }
+
+    this.renderSingleFrame(dt, false);
+    requestAnimationFrame(this.loop);
+  };
+}
+
+new MechParticleApp();

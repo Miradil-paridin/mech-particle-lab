@@ -1,0 +1,415 @@
+import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+import {
+  GestureConfig,
+  GestureFrameResult,
+  GestureName,
+  HandLandmarkPoint,
+  TrackedHandFrame,
+} from '../types';
+
+interface SnapTracker {
+  armedUntil: number;
+  armedPinchDist: number;
+  armedMiddleWrist: number;
+  armedOtherOpen: number;
+  prevPinchDist: number;
+  prevTime: number;
+  lastSnapTime: number;
+  smoothedImpulse: number;
+}
+
+function dist2D(a: HandLandmarkPoint, b: HandLandmarkPoint): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function dist3D(a: HandLandmarkPoint, b: HandLandmarkPoint): number {
+  return Math.hypot(a.x - b.x, a.y - b.y, (a.z - b.z) * 0.65);
+}
+
+/** Normalized finger extension score in [0..1] combining tip-to-wrist ratio & joint straightness */
+function fingerExtension(
+  lm: HandLandmarkPoint[],
+  mcpIdx: number,
+  pipIdx: number,
+  tipIdx: number,
+  palmScale: number
+): number {
+  const wrist = lm[0];
+  const mcp = lm[mcpIdx];
+  const pip = lm[pipIdx];
+  const tip = lm[tipIdx];
+
+  const tipToWrist = dist2D(tip, wrist) / palmScale;
+  const pipToWrist = dist2D(pip, wrist) / palmScale;
+  const ratioScore = Math.max(0, Math.min(1, (tipToWrist - 0.82) / 0.95));
+
+  // Cosine of angle at PIP joint (1 = straight, -1 = folded)
+  const v1x = mcp.x - pip.x, v1y = mcp.y - pip.y;
+  const v2x = tip.x - pip.x, v2y = tip.y - pip.y;
+  const l1 = Math.hypot(v1x, v1y) || 1e-4;
+  const l2 = Math.hypot(v2x, v2y) || 1e-4;
+  const cosAngle = -(v1x * v2x + v1y * v2y) / (l1 * l2); // +1 when collinear/straight
+  const straightScore = Math.max(0, Math.min(1, (cosAngle + 0.25) / 1.15));
+
+  const tipPastPip = tipToWrist > pipToWrist * 1.05 ? 1 : 0.35;
+  return Math.max(0, Math.min(1, (ratioScore * 0.55 + straightScore * 0.45) * tipPastPip));
+}
+
+export class GestureEngine {
+  private landmarker: HandLandmarker | null = null;
+  private video: HTMLVideoElement | null = null;
+  private stream: MediaStream | null = null;
+  private lastVideoTime = -1;
+
+  public isReady = false;
+  public isRunning = false;
+  public isLoading = false;
+
+  // Smoothed landmark buffers per slot (up to 2 hands)
+  private smoothedHands: (HandLandmarkPoint[] | null)[] = [null, null];
+
+  // Per-slot snap trackers
+  private snapTrackers: [SnapTracker, SnapTracker] = [
+    this.createSnapTracker(),
+    this.createSnapTracker(),
+  ];
+
+  // Static pose debouncer (prevents flicker between FIST / OPEN_PALM / BACKHAND)
+  private candidatePose: GestureName = 'NONE';
+  private candidateSince = 0;
+  private committedPose: GestureName = 'NONE';
+
+  // Two-hand manipulation continuity state
+  private prevTwoHandDist: number | null = null;
+  private prevTwoHandAngle: number | null = null;
+  private prevTwoHandMidY: number | null = null;
+
+  private createSnapTracker(): SnapTracker {
+    return {
+      armedUntil: 0,
+      armedPinchDist: 0,
+      armedMiddleWrist: 0,
+      armedOtherOpen: 0,
+      prevPinchDist: 0.5,
+      prevTime: 0,
+      lastSnapTime: 0,
+      smoothedImpulse: 0,
+    };
+  }
+
+  public async start(videoEl: HTMLVideoElement): Promise<void> {
+    if (this.isLoading || this.isRunning) return;
+    this.isLoading = true;
+    this.video = videoEl;
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('当前浏览器环境不支持摄像头接口 (getUserMedia)');
+      }
+
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: 'user',
+        },
+        audio: false,
+      });
+
+      videoEl.srcObject = this.stream;
+      await videoEl.play();
+
+      if (!this.landmarker) {
+        const baseUrl = import.meta.env.BASE_URL || './';
+        const wasmRoot = `${baseUrl}mediapipe/wasm`;
+        const modelPath = `${baseUrl}mediapipe/hand_landmarker.task`;
+        const vision = await FilesetResolver.forVisionTasks(wasmRoot);
+        try {
+          this.landmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: modelPath,
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 2,
+            minHandDetectionConfidence: 0.55,
+            minHandPresenceConfidence: 0.55,
+            minTrackingConfidence: 0.5,
+          });
+        } catch {
+          // Graceful CPU WASM fallback if GPU delegate is unavailable
+          this.landmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: modelPath,
+              delegate: 'CPU',
+            },
+            runningMode: 'VIDEO',
+            numHands: 2,
+            minHandDetectionConfidence: 0.55,
+            minHandPresenceConfidence: 0.55,
+            minTrackingConfidence: 0.5,
+          });
+        }
+      }
+
+      this.isReady = true;
+      this.isRunning = true;
+      this.lastVideoTime = -1;
+    } catch (err) {
+      this.stop();
+      throw err;
+    } finally {
+      this.isLoading = false;
+    }
+  }
+
+  public stop(): void {
+    this.isRunning = false;
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) {
+        track.stop();
+      }
+      this.stream = null;
+    }
+    if (this.video) {
+      this.video.srcObject = null;
+    }
+    this.smoothedHands = [null, null];
+    this.prevTwoHandDist = null;
+    this.prevTwoHandAngle = null;
+    this.prevTwoHandMidY = null;
+    this.committedPose = 'NONE';
+    this.candidatePose = 'NONE';
+  }
+
+  public update(nowMs: number, cfg: GestureConfig): GestureFrameResult {
+    const empty: GestureFrameResult = {
+      hands: [],
+      activeGesture: 'NONE',
+      snapTriggered: false,
+      opennessMeter: 0,
+      snapImpulseMeter: 0,
+      backhandMeter: 0,
+      twoHandScaleDelta: 0,
+      twoHandYawDelta: 0,
+      twoHandPitchDelta: 0,
+      singleHandOffset: null,
+    };
+
+    if (!this.isRunning || !this.landmarker || !this.video || this.video.readyState < 2) {
+      return empty;
+    }
+
+    if (this.video.currentTime === this.lastVideoTime) {
+      return this.lastCachedResult ?? empty;
+    }
+    this.lastVideoTime = this.video.currentTime;
+
+    const detection = this.landmarker.detectForVideo(this.video, nowMs);
+    const rawList = detection.landmarks ?? [];
+    const handednessList = detection.handedness ?? [];
+
+    const trackedHands: TrackedHandFrame[] = [];
+    let anySnapTriggered = false;
+    let peakOpenness = 0;
+    let peakSnapImpulse = 0;
+    let peakBackhand = 0;
+
+    for (let h = 0; h < Math.min(2, rawList.length); h++) {
+      const rawLm = rawList[h];
+      // Mirror X so landmarks match the mirrored selfie video & user's intuitive motion
+      const mirrored: HandLandmarkPoint[] = rawLm.map((pt) => ({
+        x: 1 - pt.x,
+        y: pt.y,
+        z: pt.z,
+      }));
+
+      // Smooth 21 keypoints with adaptive exponential filter
+      let sm = this.smoothedHands[h];
+      if (!sm) {
+        sm = mirrored.map((p) => ({ ...p }));
+        this.smoothedHands[h] = sm;
+      } else {
+        for (let k = 0; k < 21; k++) {
+          const speed = Math.hypot(mirrored[k].x - sm[k].x, mirrored[k].y - sm[k].y);
+          // Faster movement => higher alpha (responsive on snaps); slow => silky smooth
+          const alpha = Math.min(0.82, Math.max(0.32, 0.34 + speed * 4.5));
+          sm[k].x += (mirrored[k].x - sm[k].x) * alpha;
+          sm[k].y += (mirrored[k].y - sm[k].y) * alpha;
+          sm[k].z += (mirrored[k].z - sm[k].z) * alpha;
+        }
+      }
+
+      const rawLabel = handednessList[h]?.[0]?.categoryName === 'Right' ? 'Right' : 'Left';
+      const palmScale = Math.max(0.055, dist2D(sm[0], sm[9]));
+
+      // Compute 4 finger extensions + thumb extension
+      const idxExt = fingerExtension(sm, 5, 6, 8, palmScale);
+      const midExt = fingerExtension(sm, 9, 10, 12, palmScale);
+      const rngExt = fingerExtension(sm, 13, 14, 16, palmScale);
+      const pnkExt = fingerExtension(sm, 17, 18, 20, palmScale);
+      const thumbSpread = Math.max(0, Math.min(1, (dist2D(sm[4], sm[17]) / palmScale - 0.65) / 1.1));
+      const openness = idxExt * 0.26 + midExt * 0.26 + rngExt * 0.22 + pnkExt * 0.16 + thumbSpread * 0.10;
+
+      // Back-of-hand orientation check using mirrored palm triangle cross product:
+      // Physical Right hand (MediaPipe raw 'Left'): palm => crossZ > 0, backhand => crossZ < 0
+      // Physical Left hand (MediaPipe raw 'Right'): palm => crossZ < 0, backhand => crossZ > 0
+      const v1x = sm[5].x - sm[0].x, v1y = sm[5].y - sm[0].y;
+      const v2x = sm[17].x - sm[0].x, v2y = sm[17].y - sm[0].y;
+      const crossZ = (v1x * v2y - v1y * v2x) / (palmScale * palmScale);
+      const signedBack = rawLabel === 'Left' ? -crossZ : crossZ;
+      const backScore = Math.max(0, Math.min(1, (signedBack - 0.08) / 0.55));
+      const isBackhand = signedBack > 0.22;
+
+      // --- Anti-False-Trigger Finger Snap Detector ---
+      const tracker = this.snapTrackers[h];
+      const pinchDist = dist3D(sm[4], sm[12]) / palmScale;
+      const middleWrist = dist2D(sm[12], sm[0]) / palmScale;
+      const otherOpen = (idxExt + rngExt + pnkExt) / 3;
+      const dtSec = tracker.prevTime > 0 ? Math.max(0.012, (nowMs - tracker.prevTime) / 1000) : 0.033;
+      const pinchVel = (pinchDist - tracker.prevPinchDist) / dtSec;
+
+      // Phase 1: Arm when thumb(4) and middle(12) pinch tightly while hand isn't wide open
+      if (pinchDist < cfg.snapPinchDist && otherOpen < 0.64) {
+        tracker.armedUntil = nowMs + 420;
+        tracker.armedPinchDist = Math.min(pinchDist, tracker.armedPinchDist || pinchDist);
+        tracker.armedMiddleWrist = middleWrist;
+        tracker.armedOtherOpen = otherOpen;
+      }
+
+      const isArmed = nowMs <= tracker.armedUntil;
+      let rawImpulse = 0;
+
+      // Phase 2: Impulsive release edge WITH anti-slow-open veto!
+      // On a true snap, middle finger plunges INWARD toward palm (middleDrop > 0)
+      // while other fingers do NOT fan open together.
+      if (isArmed && pinchVel > 0) {
+        const deltaPinch = pinchDist - tracker.armedPinchDist;
+        const middleDrop = tracker.armedMiddleWrist - middleWrist;
+        const otherSpreadDelta = otherOpen - tracker.armedOtherOpen;
+
+        // Veto factor strongly suppresses slow/fast open-hand gestures
+        const antiOpenFactor = otherSpreadDelta > 0.24 ? 0.22 : 1.0;
+        const plungeBonus = middleDrop > 0.05 ? 1.25 : (middleDrop < -0.08 ? 0.35 : 0.85);
+        rawImpulse = pinchVel * antiOpenFactor * plungeBonus;
+
+        if (
+          rawImpulse >= cfg.snapVelocity &&
+          deltaPinch >= 0.14 &&
+          otherSpreadDelta < 0.26 &&
+          nowMs - tracker.lastSnapTime > 1100
+        ) {
+          anySnapTriggered = true;
+          tracker.lastSnapTime = nowMs;
+          tracker.armedUntil = 0;
+        }
+      }
+
+      tracker.smoothedImpulse = Math.max(rawImpulse, tracker.smoothedImpulse * 0.84);
+      tracker.prevPinchDist = pinchDist;
+      tracker.prevTime = nowMs;
+
+      if (openness > peakOpenness) peakOpenness = openness;
+      if (tracker.smoothedImpulse > peakSnapImpulse) peakSnapImpulse = tracker.smoothedImpulse;
+      if (backScore > peakBackhand) peakBackhand = backScore;
+
+      trackedHands.push({
+        handedness: rawLabel === 'Left' ? 'Right' : 'Left', // User-perceived handedness
+        landmarks: sm,
+        openness,
+        isBackhand,
+        snapArmed: isArmed,
+        snapImpulse: tracker.smoothedImpulse,
+        palmCenter: { x: sm[9].x, y: sm[9].y },
+      });
+    }
+
+    // Clear unused hand smoothing slots
+    for (let h = trackedHands.length; h < 2; h++) {
+      this.smoothedHands[h] = null;
+    }
+
+    // Determine high-level gesture & continuous 3D manipulation
+    let twoHandScaleDelta = 0;
+    let twoHandYawDelta = 0;
+    let twoHandPitchDelta = 0;
+    let singleHandOffset: { x: number; y: number } | null = null;
+    let rawPose: GestureName = 'NONE';
+
+    if (trackedHands.length === 2) {
+      const a = trackedHands[0].palmCenter;
+      const b = trackedHands[1].palmCenter;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      const midY = (a.y + b.y) * 0.5;
+
+      if (this.prevTwoHandDist !== null && this.prevTwoHandAngle !== null && this.prevTwoHandMidY !== null) {
+        twoHandScaleDelta = (dist - this.prevTwoHandDist) * 7.5;
+        let dAng = angle - this.prevTwoHandAngle;
+        if (dAng > Math.PI) dAng -= Math.PI * 2;
+        if (dAng < -Math.PI) dAng += Math.PI * 2;
+        twoHandYawDelta = dAng * 1.85;
+        twoHandPitchDelta = (midY - this.prevTwoHandMidY) * 2.2;
+      }
+      this.prevTwoHandDist = dist;
+      this.prevTwoHandAngle = angle;
+      this.prevTwoHandMidY = midY;
+      rawPose = 'TWO_HANDS';
+    } else {
+      this.prevTwoHandDist = null;
+      this.prevTwoHandAngle = null;
+      this.prevTwoHandMidY = null;
+
+      if (trackedHands.length === 1) {
+        const primary = trackedHands[0];
+        singleHandOffset = {
+          x: (primary.palmCenter.x - 0.5) * 2,
+          y: (primary.palmCenter.y - 0.5) * 2,
+        };
+
+        if (anySnapTriggered) {
+          rawPose = 'SNAP';
+        } else if (primary.isBackhand && primary.openness < 0.72) {
+          rawPose = 'BACKHAND';
+        } else if (primary.openness <= cfg.fistThreshold) {
+          rawPose = 'FIST';
+        } else if (primary.openness >= cfg.openThreshold) {
+          rawPose = 'OPEN_PALM';
+        }
+      }
+    }
+
+    // Debounce static poses so transitional hand frames never glitch the state machine
+    if (anySnapTriggered) {
+      this.committedPose = 'SNAP';
+      this.candidatePose = 'SNAP';
+      this.candidateSince = nowMs;
+    } else if (rawPose === 'TWO_HANDS') {
+      this.committedPose = 'TWO_HANDS';
+      this.candidatePose = 'TWO_HANDS';
+      this.candidateSince = nowMs;
+    } else if (rawPose !== this.candidatePose) {
+      this.candidatePose = rawPose;
+      this.candidateSince = nowMs;
+    } else if (nowMs - this.candidateSince >= cfg.holdMs) {
+      this.committedPose = rawPose;
+    }
+
+    const result: GestureFrameResult = {
+      hands: trackedHands,
+      activeGesture: this.committedPose,
+      snapTriggered: anySnapTriggered,
+      opennessMeter: peakOpenness,
+      snapImpulseMeter: peakSnapImpulse,
+      backhandMeter: peakBackhand,
+      twoHandScaleDelta,
+      twoHandYawDelta,
+      twoHandPitchDelta,
+      singleHandOffset,
+    };
+    this.lastCachedResult = result;
+    return result;
+  }
+
+  private lastCachedResult: GestureFrameResult | null = null;
+}
