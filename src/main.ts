@@ -1247,11 +1247,28 @@ class MechParticleApp {
         this.prevSingleHandPos = null;
         const px = gestureRes.pointerPos.x * window.innerWidth;
         const py = gestureRes.pointerPos.y * window.innerHeight;
-        const hitMatrix = this.engine.pickPartAtScreen(px, py, this.explode);
-        const hitPart =
-          hitMatrix !== null
-            ? this.currentModel.parts.find((p) => p.matrixIndices.includes(hitMatrix)) ?? null
-            : null;
+
+        // 1) Check if index fingertip hovers over any floating callout pill label first (extra easy to target!)
+        let hitPart: MechanicalPartMeta | null = null;
+        const pills = this.calloutLayer.querySelectorAll<HTMLButtonElement>('.callout-pill');
+        for (let i = 0; i < pills.length; i++) {
+          const pill = pills[i];
+          if (pill.style.display === 'none') continue;
+          const r = pill.getBoundingClientRect();
+          if (px >= r.left - 10 && px <= r.right + 10 && py >= r.top - 10 && py <= r.bottom + 10) {
+            hitPart = this.currentModel.parts[i] ?? null;
+            break;
+          }
+        }
+
+        // 2) Otherwise hit-test the 3D particle geometry directly with a generous 46px airborne finger radius
+        if (!hitPart) {
+          const hitMatrix = this.engine.pickPartAtScreen(px, py, this.explode, 46);
+          if (hitMatrix !== null) {
+            hitPart =
+              this.currentModel.parts.find((p) => p.matrixIndices.includes(hitMatrix)) ?? null;
+          }
+        }
 
         const hitId = hitPart ? hitPart.id : null;
         if (hitId !== this.pointerHoverPartId) {
@@ -1264,7 +1281,7 @@ class MechParticleApp {
           this.pointerDwellSec += dt;
         }
 
-        const DWELL_THRESHOLD_SEC = 0.75;
+        const DWELL_THRESHOLD_SEC = 0.55;
         const dwellTriggered =
           hitId !== null &&
           hitId !== this.pointerDwellSelectedId &&

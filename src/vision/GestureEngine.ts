@@ -210,7 +210,13 @@ export class GestureEngine {
     }
 
     if (this.video.currentTime === this.lastVideoTime) {
-      return this.lastCachedResult ?? empty;
+      if (!this.lastCachedResult) return empty;
+      // Never replay one-shot rising edges on duplicate 60fps frames between 30fps webcam frames
+      return {
+        ...this.lastCachedResult,
+        snapTriggered: false,
+        pointerPinchClick: false,
+      };
     }
     this.lastVideoTime = this.video.currentTime;
 
@@ -383,18 +389,29 @@ export class GestureEngine {
         const pnkExt = fingerExtension(lm, 17, 18, 20, palmScale);
 
         // Index-finger laser pointer detection:
-        // Index clearly extended while middle, ring & pinky stay curled (and not backhand/snap-armed)
-        const isThreeCurled = midExt <= 0.46 && rngExt <= 0.46 && pnkExt <= 0.46;
+        // Works whether palm OR back/side of hand faces camera, and NEVER blocked by thumb resting near curled middle!
+        const idxWrist = dist2D(lm[8], lm[0]) / palmScale;
+        const midWrist = dist2D(lm[12], lm[0]) / palmScale;
+        const rngWrist = dist2D(lm[16], lm[0]) / palmScale;
+        const pnkWrist = dist2D(lm[20], lm[0]) / palmScale;
+        const idxDominates = idxWrist > Math.max(midWrist, rngWrist, pnkWrist) * 1.15;
+
+        const isThreeCurled = midExt <= 0.58 && rngExt <= 0.56 && pnkExt <= 0.58;
         const tipThumbToIdxTip = dist2D(lm[4], lm[8]) / palmScale;
         const tipThumbToIdxPip = dist2D(lm[4], lm[6]) / palmScale;
-        const isPinchingNow = tipThumbToIdxTip < 0.36 || tipThumbToIdxPip < 0.30;
+        const isPinchingNow = tipThumbToIdxTip < 0.42 || tipThumbToIdxPip < 0.34;
 
-        // Keep POINT active even during a thumb-index pinch-click (when index slightly dips to meet thumb)
         const isPointing =
-          !primary.isBackhand &&
-          !primary.snapArmed &&
           isThreeCurled &&
-          (idxExt >= 0.66 || (this.committedPose === 'POINT' && idxExt >= 0.42 && isPinchingNow));
+          (
+            (idxExt >= 0.46 && (idxExt - midExt >= 0.14 || idxDominates)) ||
+            (this.committedPose === 'POINT' && idxExt >= 0.32 && isPinchingNow)
+          );
+
+        if (isPointing) {
+          // Suppress snap-armed visual halo while actively pointing with index finger
+          primary.snapArmed = false;
+        }
 
         singleHandOffset = {
           x: (primary.palmCenter.x - 0.5) * 2,
@@ -443,8 +460,8 @@ export class GestureEngine {
       }
     }
 
-    // Debounce static poses (use snappier 90ms debounce for POINT so cursor feels instant!)
-    const requiredHoldMs = rawPose === 'POINT' ? Math.min(90, cfg.holdMs) : cfg.holdMs;
+    // Debounce static poses (use snappy 50ms debounce for POINT so finger cursor appears immediately!)
+    const requiredHoldMs = rawPose === 'POINT' ? 50 : cfg.holdMs;
     if (anySnapTriggered) {
       this.committedPose = 'SNAP';
       this.candidatePose = 'SNAP';

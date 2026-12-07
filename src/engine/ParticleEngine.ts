@@ -626,11 +626,15 @@ export class ParticleEngine {
    * Hit-test the active 3D particle assembly at CSS pixel coordinates (screenX, screenY).
    * Returns the front-most matrixIdx directly under the cursor, or null if clicking empty space.
    */
-  public pickPartAtScreen(screenX: number, screenY: number, explode: number): number | null {
+  public pickPartAtScreen(
+    screenX: number,
+    screenY: number,
+    explode: number,
+    hitRadius = 28
+  ): number | null {
     const samples = this.pickSamples[this.currentModelIdx];
     if (!samples) return null;
 
-    const hitRadius = 28;
     const n = Math.floor(samples.length / 7);
     const scores = new Float32Array(MAX_PART_MATRICES);
     const minDepth = new Float32Array(MAX_PART_MATRICES);
