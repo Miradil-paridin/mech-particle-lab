@@ -6,7 +6,8 @@ export type GestureName =
   | 'OPEN_PALM'
   | 'SNAP'
   | 'BACKHAND'
-  | 'TWO_HANDS';
+  | 'TWO_HANDS'
+  | 'POINT';
 
 export type ShowcaseMode = 'assembled' | 'exploded' | 'slow_explain';
 
@@ -147,6 +148,10 @@ export interface GestureFrameResult {
   twoHandYawDelta: number;
   twoHandPitchDelta: number;
   singleHandOffset: { x: number; y: number } | null;
+  /** Normalized [0..1] smoothed index fingertip cursor when in POINT aiming mode */
+  pointerPos: { x: number; y: number } | null;
+  /** Rising-edge instant click when pinching thumb + index while aiming */
+  pointerPinchClick: boolean;
 }
 
 export const DEFAULT_GESTURE_CONFIG: GestureConfig = {

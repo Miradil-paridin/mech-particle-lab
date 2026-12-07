@@ -7,7 +7,7 @@ import {
   VirtualHandChoreographer,
 } from './vision/VirtualHandChoreographer';
 import { DouyinDirectorRecorder } from './recorder/DouyinDirectorRecorder';
-import { OverlayRenderer } from './ui/OverlayRenderer';
+import { HandPointerOverlayState, OverlayRenderer } from './ui/OverlayRenderer';
 import { SoundFX } from './audio/SoundFX';
 import { importModelFiles } from './importer/modelImporter';
 import { hydrateCustomModel } from './importer/meshSplitter';
@@ -78,6 +78,12 @@ class MechParticleApp {
   private prevSingleHandPos: { x: number; y: number } | null = null;
   private lastHoverCheckMs = 0;
   private isSpeaking = false;
+
+  // Index-finger mouse-like aiming & dwell/pinch selection state
+  private pointerHoverPartId: number | null = null;
+  private pointerDwellSec = 0;
+  private pointerClickFlash = 0;
+  private pointerDwellSelectedId: number | null = null;
 
   // Smooth camera & physical state
   private targetYaw = MECHANICAL_MODELS[0].defaultYaw;
@@ -1136,6 +1142,7 @@ class MechParticleApp {
       SNAP: '响指 · 切换',
       BACKHAND: '反手 · 慢速讲解',
       TWO_HANDS: '双手 · 缩放旋转',
+      POINT: '食指 · 瞄准选件',
     };
     this.elGestureText.textContent = gestureLabelMap[gestureRes.activeGesture];
   }
@@ -1158,6 +1165,7 @@ class MechParticleApp {
     let handStrength = 0;
     let activeHands: GestureFrameResult['hands'] = [];
     let snapRipple: SnapRippleEffect | null = null;
+    let handPointer: HandPointerOverlayState | null = null;
     let isVirtual = false;
     let virtualFinished = false;
 
@@ -1234,12 +1242,75 @@ class MechParticleApp {
       }
       this.lastAppliedGesture = gestureRes.activeGesture;
 
-      if (gestureRes.activeGesture === 'TWO_HANDS') {
+      if (gestureRes.activeGesture === 'POINT' && gestureRes.pointerPos) {
+        // Index-finger mouse cursor mode: hold 3D view steady so fingertip aiming is rock-solid!
         this.prevSingleHandPos = null;
+        const px = gestureRes.pointerPos.x * window.innerWidth;
+        const py = gestureRes.pointerPos.y * window.innerHeight;
+        const hitMatrix = this.engine.pickPartAtScreen(px, py, this.explode);
+        const hitPart =
+          hitMatrix !== null
+            ? this.currentModel.parts.find((p) => p.matrixIndices.includes(hitMatrix)) ?? null
+            : null;
+
+        const hitId = hitPart ? hitPart.id : null;
+        if (hitId !== this.pointerHoverPartId) {
+          this.pointerHoverPartId = hitId;
+          this.pointerDwellSec = 0;
+          if (hitId !== this.pointerDwellSelectedId) {
+            this.pointerDwellSelectedId = null;
+          }
+        } else if (hitId !== null && hitId !== this.pointerDwellSelectedId) {
+          this.pointerDwellSec += dt;
+        }
+
+        const DWELL_THRESHOLD_SEC = 0.75;
+        const dwellTriggered =
+          hitId !== null &&
+          hitId !== this.pointerDwellSelectedId &&
+          this.pointerDwellSec >= DWELL_THRESHOLD_SEC;
+
+        if (gestureRes.pointerPinchClick || dwellTriggered) {
+          this.pointerClickFlash = 1.0;
+          if (hitPart) {
+            this.autoDemo = false;
+            $('btn-demo').classList.remove('active');
+            this.selectPart(hitPart.id, true);
+            this.pointerDwellSelectedId = hitPart.id;
+            this.pointerDwellSec = 0;
+            this.showToast(
+              gestureRes.pointerPinchClick
+                ? `☝️ 食指捏合选中「${hitPart.name}」`
+                : `☝️ 食指悬停选中「${hitPart.name}」`,
+              2.6
+            );
+          } else if (gestureRes.pointerPinchClick && this.selectedPartId !== null && this.mode !== 'slow_explain') {
+            this.clearPartSelection();
+            this.showToast('已取消零件选中');
+          }
+        }
+
+        handPointer = {
+          x: px,
+          y: py,
+          hoverPartName: hitPart ? hitPart.shortTag : null,
+          hoverAccent: hitPart ? hitPart.accentColor : null,
+          dwellProgress:
+            hitId !== null && hitId !== this.pointerDwellSelectedId
+              ? Math.min(1, this.pointerDwellSec / DWELL_THRESHOLD_SEC)
+              : 0,
+          clickFlash: this.pointerClickFlash,
+        };
+      } else if (gestureRes.activeGesture === 'TWO_HANDS') {
+        this.prevSingleHandPos = null;
+        this.pointerHoverPartId = null;
+        this.pointerDwellSec = 0;
         this.targetZoom = Math.max(3.6, Math.min(10.5, this.targetZoom - gestureRes.twoHandScaleDelta));
         this.targetYaw += gestureRes.twoHandYawDelta;
         this.targetPitch = Math.max(-1.0, Math.min(1.0, this.targetPitch + gestureRes.twoHandPitchDelta));
       } else if (gestureRes.singleHandOffset) {
+        this.pointerHoverPartId = null;
+        this.pointerDwellSec = 0;
         const hx = gestureRes.singleHandOffset.x;
         const hy = gestureRes.singleHandOffset.y;
         handWorld = [hx * 2.1, -hy * 1.6, 0.35];
@@ -1268,7 +1339,13 @@ class MechParticleApp {
         }
       } else {
         this.prevSingleHandPos = null;
+        this.pointerHoverPartId = null;
+        this.pointerDwellSec = 0;
       }
+    }
+
+    if (this.pointerClickFlash > 0.01) {
+      this.pointerClickFlash = Math.max(0, this.pointerClickFlash - dt * 2.8);
     }
 
     // Real-hand snap ripple decay
@@ -1354,6 +1431,7 @@ class MechParticleApp {
       selectedPartId: this.selectedPartId,
       hands: activeHands,
       snapRipple,
+      handPointer,
       isVirtualHand: isVirtual,
       cleanMode: this.cleanMode,
       hasPrincipleCard: hasCard,

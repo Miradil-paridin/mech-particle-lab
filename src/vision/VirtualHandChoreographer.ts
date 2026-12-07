@@ -619,6 +619,8 @@ export class VirtualHandChoreographer {
           hands.length === 1
             ? { x: (hands[0].palmCenter.x - 0.5) * 2, y: (hands[0].palmCenter.y - 0.5) * 2 }
             : null,
+        pointerPos: null,
+        pointerPinchClick: false,
       },
       cue,
       snapRipple,

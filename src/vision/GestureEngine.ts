@@ -84,6 +84,11 @@ export class GestureEngine {
   private prevTwoHandAngle: number | null = null;
   private prevTwoHandMidY: number | null = null;
 
+  // Index-finger cursor smoothing & pinch-click edge state
+  private smoothedPointer: { x: number; y: number } | null = null;
+  private wasPointerPinched = false;
+  private lastPinchClickMs = 0;
+
   private createSnapTracker(): SnapTracker {
     return {
       armedUntil: 0,
@@ -178,6 +183,8 @@ export class GestureEngine {
     this.prevTwoHandDist = null;
     this.prevTwoHandAngle = null;
     this.prevTwoHandMidY = null;
+    this.smoothedPointer = null;
+    this.wasPointerPinched = false;
     this.committedPose = 'NONE';
     this.candidatePose = 'NONE';
   }
@@ -194,6 +201,8 @@ export class GestureEngine {
       twoHandYawDelta: 0,
       twoHandPitchDelta: 0,
       singleHandOffset: null,
+      pointerPos: null,
+      pointerPinchClick: false,
     };
 
     if (!this.isRunning || !this.landmarker || !this.video || this.video.readyState < 2) {
@@ -334,6 +343,8 @@ export class GestureEngine {
     let twoHandYawDelta = 0;
     let twoHandPitchDelta = 0;
     let singleHandOffset: { x: number; y: number } | null = null;
+    let pointerPos: { x: number; y: number } | null = null;
+    let pointerPinchClick = false;
     let rawPose: GestureName = 'NONE';
 
     if (trackedHands.length === 2) {
@@ -354,6 +365,8 @@ export class GestureEngine {
       this.prevTwoHandDist = dist;
       this.prevTwoHandAngle = angle;
       this.prevTwoHandMidY = midY;
+      this.smoothedPointer = null;
+      this.wasPointerPinched = false;
       rawPose = 'TWO_HANDS';
     } else {
       this.prevTwoHandDist = null;
@@ -362,6 +375,27 @@ export class GestureEngine {
 
       if (trackedHands.length === 1) {
         const primary = trackedHands[0];
+        const lm = primary.landmarks;
+        const palmScale = Math.max(0.055, dist2D(lm[0], lm[9]));
+        const idxExt = fingerExtension(lm, 5, 6, 8, palmScale);
+        const midExt = fingerExtension(lm, 9, 10, 12, palmScale);
+        const rngExt = fingerExtension(lm, 13, 14, 16, palmScale);
+        const pnkExt = fingerExtension(lm, 17, 18, 20, palmScale);
+
+        // Index-finger laser pointer detection:
+        // Index clearly extended while middle, ring & pinky stay curled (and not backhand/snap-armed)
+        const isThreeCurled = midExt <= 0.46 && rngExt <= 0.46 && pnkExt <= 0.46;
+        const tipThumbToIdxTip = dist2D(lm[4], lm[8]) / palmScale;
+        const tipThumbToIdxPip = dist2D(lm[4], lm[6]) / palmScale;
+        const isPinchingNow = tipThumbToIdxTip < 0.36 || tipThumbToIdxPip < 0.30;
+
+        // Keep POINT active even during a thumb-index pinch-click (when index slightly dips to meet thumb)
+        const isPointing =
+          !primary.isBackhand &&
+          !primary.snapArmed &&
+          isThreeCurled &&
+          (idxExt >= 0.66 || (this.committedPose === 'POINT' && idxExt >= 0.42 && isPinchingNow));
+
         singleHandOffset = {
           x: (primary.palmCenter.x - 0.5) * 2,
           y: (primary.palmCenter.y - 0.5) * 2,
@@ -369,17 +403,48 @@ export class GestureEngine {
 
         if (anySnapTriggered) {
           rawPose = 'SNAP';
-        } else if (primary.isBackhand && primary.openness < 0.72) {
-          rawPose = 'BACKHAND';
-        } else if (primary.openness <= cfg.fistThreshold) {
-          rawPose = 'FIST';
-        } else if (primary.openness >= cfg.openThreshold) {
-          rawPose = 'OPEN_PALM';
+          this.smoothedPointer = null;
+        } else if (isPointing) {
+          rawPose = 'POINT';
+          // Extra-silky adaptive smoothing on index fingertip (lm[8]) for surgical aiming
+          const rawX = lm[8].x;
+          const rawY = lm[8].y;
+          if (!this.smoothedPointer) {
+            this.smoothedPointer = { x: rawX, y: rawY };
+          } else {
+            const spd = Math.hypot(rawX - this.smoothedPointer.x, rawY - this.smoothedPointer.y);
+            // Freeze jitter when hovering steadily; stay responsive when sweeping across screen
+            const a = Math.min(0.68, Math.max(0.14, 0.14 + spd * 5.2));
+            this.smoothedPointer.x += (rawX - this.smoothedPointer.x) * a;
+            this.smoothedPointer.y += (rawY - this.smoothedPointer.y) * a;
+          }
+          pointerPos = { x: this.smoothedPointer.x, y: this.smoothedPointer.y };
+
+          // Rising-edge pinch-click trigger (thumb tip touches index tip or PIP side)
+          if (isPinchingNow && !this.wasPointerPinched && nowMs - this.lastPinchClickMs > 550) {
+            pointerPinchClick = true;
+            this.lastPinchClickMs = nowMs;
+          }
+          this.wasPointerPinched = isPinchingNow;
+        } else {
+          this.smoothedPointer = null;
+          this.wasPointerPinched = false;
+          if (primary.isBackhand && primary.openness < 0.72) {
+            rawPose = 'BACKHAND';
+          } else if (primary.openness <= cfg.fistThreshold) {
+            rawPose = 'FIST';
+          } else if (primary.openness >= cfg.openThreshold) {
+            rawPose = 'OPEN_PALM';
+          }
         }
+      } else {
+        this.smoothedPointer = null;
+        this.wasPointerPinched = false;
       }
     }
 
-    // Debounce static poses so transitional hand frames never glitch the state machine
+    // Debounce static poses (use snappier 90ms debounce for POINT so cursor feels instant!)
+    const requiredHoldMs = rawPose === 'POINT' ? Math.min(90, cfg.holdMs) : cfg.holdMs;
     if (anySnapTriggered) {
       this.committedPose = 'SNAP';
       this.candidatePose = 'SNAP';
@@ -391,7 +456,7 @@ export class GestureEngine {
     } else if (rawPose !== this.candidatePose) {
       this.candidatePose = rawPose;
       this.candidateSince = nowMs;
-    } else if (nowMs - this.candidateSince >= cfg.holdMs) {
+    } else if (nowMs - this.candidateSince >= requiredHoldMs) {
       this.committedPose = rawPose;
     }
 
@@ -406,6 +471,8 @@ export class GestureEngine {
       twoHandYawDelta,
       twoHandPitchDelta,
       singleHandOffset,
+      pointerPos: this.committedPose === 'POINT' ? pointerPos : null,
+      pointerPinchClick: this.committedPose === 'POINT' && pointerPinchClick,
     };
     this.lastCachedResult = result;
     return result;

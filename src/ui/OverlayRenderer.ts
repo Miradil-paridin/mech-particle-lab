@@ -15,6 +15,15 @@ const HAND_CONNECTIONS: [number, number][] = [
 // Palm polygon indices for subtle holographic translucent palm mesh
 const PALM_POLY = [0, 1, 2, 5, 9, 13, 17];
 
+export interface HandPointerOverlayState {
+  x: number; // CSS px
+  y: number; // CSS px
+  hoverPartName: string | null;
+  hoverAccent: string | null;
+  dwellProgress: number; // 0..1
+  clickFlash: number; // 0..1
+}
+
 export interface CalloutLayoutItem {
   part: MechanicalPartMeta;
   anchorX: number;
@@ -83,6 +92,7 @@ export class OverlayRenderer {
     selectedPartId: number | null;
     hands: TrackedHandFrame[];
     snapRipple?: SnapRippleEffect | null;
+    handPointer?: HandPointerOverlayState | null;
     isVirtualHand?: boolean;
     cleanMode: boolean;
     hasPrincipleCard: boolean;
@@ -91,12 +101,15 @@ export class OverlayRenderer {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    // 1. Render glowing 21-keypoint MediaPipe hand skeletons + optional snap shockwave
+    // 1. Render glowing 21-keypoint MediaPipe hand skeletons + optional snap shockwave + finger reticle
     if (opts.hands.length > 0) {
       this.drawHands(ctx, opts.hands, Boolean(opts.isVirtualHand));
     }
     if (opts.snapRipple) {
       this.drawSnapRipple(ctx, opts.snapRipple);
+    }
+    if (opts.handPointer) {
+      this.drawHandPointerReticle(ctx, opts.handPointer);
     }
 
     // 2. Render projected engineering callout leader lines & position clickable pills
@@ -385,6 +398,104 @@ export class OverlayRenderer {
       ctx.lineTo(cx + Math.cos(a) * d1, cy + Math.sin(a) * d1);
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  private drawHandPointerReticle(
+    ctx: CanvasRenderingContext2D,
+    p: HandPointerOverlayState
+  ): void {
+    const { x, y, hoverPartName, hoverAccent, dwellProgress, clickFlash } = p;
+    const col = hoverAccent || '#58d5ff';
+    const isLocked = Boolean(hoverPartName);
+
+    ctx.save();
+    // Soft ambient cursor glow
+    const grad = ctx.createRadialGradient(x, y, 2, x, y, isLocked ? 34 : 22);
+    grad.addColorStop(0, isLocked ? 'rgba(88, 213, 255, 0.34)' : 'rgba(255, 255, 255, 0.22)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, isLocked ? 34 : 22, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer targeting ring
+    const ringR = isLocked ? 18 : 13;
+    ctx.strokeStyle = isLocked ? col : 'rgba(220, 240, 255, 0.78)';
+    ctx.lineWidth = isLocked ? 1.8 : 1.3;
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 4 micro precision crosshairs
+    ctx.strokeStyle = isLocked ? col : 'rgba(220, 240, 255, 0.75)';
+    ctx.lineWidth = 1.4;
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(a) * (ringR + 3), y + Math.sin(a) * (ringR + 3));
+      ctx.lineTo(x + Math.cos(a) * (ringR + 8), y + Math.sin(a) * (ringR + 8));
+      ctx.stroke();
+    }
+
+    // Center pinpoint dot
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x, y, 3.0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Circular dwell-to-select progress ring (fills over 0.75s)
+    if (dwellProgress > 0.02) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(
+        x,
+        y,
+        ringR + 5,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.min(1, dwellProgress) * Math.PI * 2
+      );
+      ctx.stroke();
+    }
+
+    // Click confirmation ripple flash
+    if (clickFlash > 0.01) {
+      const flashR = ringR + (1 - clickFlash) * 34;
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = clickFlash * 0.9;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(x, y, flashR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Floating target part preview badge right beside the index fingertip
+    if (hoverPartName) {
+      const label = `◎ ${hoverPartName}`;
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 20;
+      const bh = 26;
+      const bx = x + 26 + bw > this.width - 16 ? x - 26 - bw : x + 26;
+      const by = Math.max(14, Math.min(this.height - bh - 14, y - bh / 2));
+
+      ctx.fillStyle = 'rgba(8, 14, 26, 0.88)';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 13);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#eef8ff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + 10, by + bh / 2);
+    }
+
     ctx.restore();
   }
 }
