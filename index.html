@@ -263,7 +263,10 @@
             <span class="principle-swatch" id="p-swatch"></span>
             <span class="principle-en" id="p-en">Sun Gear</span>
           </div>
-          <button class="principle-close" id="btn-close-principle" title="关闭原理卡片">×</button>
+          <div class="principle-header-actions">
+            <button class="principle-speak-btn" id="btn-speak-part" title="语音朗读当前零件介绍">🔊 朗读</button>
+            <button class="principle-close" id="btn-close-principle" title="关闭原理卡片">×</button>
+          </div>
         </div>
         <h2 class="principle-title" id="p-title">太阳轮 (Z=24)</h2>
         <p class="principle-desc" id="p-desc"></p>
@@ -278,6 +281,21 @@
         <div class="principle-courses">
           <div class="courses-label">关联机械专业课程</div>
           <div class="courses-tags" id="p-courses"></div>
+        </div>
+
+        <div class="part-rotate-panel">
+          <div class="part-rotate-head">
+            <span class="courses-label">拖拽 / 手势 / A·D 旋转对象</span>
+            <div class="rotate-mode-switch" role="group" aria-label="旋转对象切换">
+              <button type="button" class="rot-mode-btn active" id="btn-rot-part" data-rot="part">当前零件</button>
+              <button type="button" class="rot-mode-btn" id="btn-rot-assembly" data-rot="assembly">整机视角</button>
+            </div>
+          </div>
+          <div class="part-rotate-actions">
+            <button type="button" class="tiny-btn" id="btn-part-rot-left" title="向左转动 45° (快捷键 A)">↺ 左转</button>
+            <button type="button" class="tiny-btn" id="btn-part-rot-reset" title="零件姿态复位">复位</button>
+            <button type="button" class="tiny-btn" id="btn-part-rot-right" title="向右转动 45° (快捷键 D)">↻ 右转</button>
+          </div>
         </div>
 
         <div class="principle-footer">

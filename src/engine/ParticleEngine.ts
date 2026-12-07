@@ -1,10 +1,16 @@
 import { MAX_PART_MATRICES, MechanicalModelDef } from '../types';
 import {
+  copyMat4,
   createMat4,
   multiplyMat4,
+  projectToScreen,
   setIdentity,
   setLookAt,
   setPerspective,
+  setRotationX,
+  setRotationY,
+  setTranslation,
+  transformPointMat4,
 } from '../math/mat4';
 import { PARTICLE_STRIDE } from '../models/primitives';
 
@@ -188,7 +194,22 @@ export class ParticleEngine {
   private targetVBOs: WebGLBuffer[] = [];
   private updateVAOs: [WebGLVertexArrayObject, WebGLVertexArrayObject][] = [];
   private renderVAOs: [WebGLVertexArrayObject, WebGLVertexArrayObject][] = [];
+  /** Compact uniformly-subsampled 3D points per model for instant <0.15ms click ray-picking:
+   *  7 floats per sample: [lx, ly, lz, ex, ey, ez, matrixIdx]
+   */
+  private pickSamples: Float32Array[] = [];
+  /** Per-model local centroids for each of the 32 matrix slots (32 * 3 floats) */
+  private partCentroids: Float32Array[] = [];
   private transformFeedback!: WebGLTransformFeedback;
+
+  // Scratch matrices for allocation-free single-part pivot rotation
+  private readonly tmpTNeg = createMat4();
+  private readonly tmpRY = createMat4();
+  private readonly tmpRX = createMat4();
+  private readonly tmpTPos = createMat4();
+  private readonly tmpM1 = createMat4();
+  private readonly tmpM2 = createMat4();
+  private readonly tmpM3 = createMat4();
 
   private reticleVAO!: WebGLVertexArrayObject;
   private reticleVertexCount = 0;
@@ -437,6 +458,44 @@ export class ParticleEngine {
     this.targetVBOs.push(tgtVBO);
     this.updateVAOs.push(uVaoPair);
     this.renderVAOs.push(rVaoPair);
+
+    // Build compact picking cloud (2600 shuffled samples) + per-matrix local centroids
+    const src = geom.data;
+    const sampleCount = Math.min(2600, Math.floor(src.length / PARTICLE_STRIDE));
+    const samples = new Float32Array(sampleCount * 7);
+    for (let i = 0; i < sampleCount; i++) {
+      const si = i * PARTICLE_STRIDE;
+      const di = i * 7;
+      samples[di + 0] = src[si + 0];
+      samples[di + 1] = src[si + 1];
+      samples[di + 2] = src[si + 2];
+      samples[di + 3] = src[si + 3];
+      samples[di + 4] = src[si + 4];
+      samples[di + 5] = src[si + 5];
+      samples[di + 6] = src[si + 9];
+    }
+    this.pickSamples.push(samples);
+
+    const centroids = new Float32Array(MAX_PART_MATRICES * 3);
+    const counts = new Uint32Array(MAX_PART_MATRICES);
+    const scanN = Math.min(16000, Math.floor(src.length / PARTICLE_STRIDE));
+    for (let i = 0; i < scanN; i++) {
+      const si = i * PARTICLE_STRIDE;
+      const mIdx = Math.min(MAX_PART_MATRICES - 1, Math.max(0, Math.round(src[si + 9])));
+      centroids[mIdx * 3 + 0] += src[si + 0];
+      centroids[mIdx * 3 + 1] += src[si + 1];
+      centroids[mIdx * 3 + 2] += src[si + 2];
+      counts[mIdx]++;
+    }
+    for (let k = 0; k < MAX_PART_MATRICES; k++) {
+      if (counts[k] > 0) {
+        centroids[k * 3 + 0] /= counts[k];
+        centroids[k * 3 + 1] /= counts[k];
+        centroids[k * 3 + 2] /= counts[k];
+      }
+    }
+    this.partCentroids.push(centroids);
+
     return this.targetVBOs.length - 1;
   }
 
@@ -454,6 +513,8 @@ export class ParticleEngine {
     this.targetVBOs.splice(idx, 1);
     this.updateVAOs.splice(idx, 1);
     this.renderVAOs.splice(idx, 1);
+    this.pickSamples.splice(idx, 1);
+    this.partCentroids.splice(idx, 1);
 
     if (this.currentModelIdx >= this.targetVBOs.length) {
       this.currentModelIdx = Math.max(0, this.targetVBOs.length - 1);
@@ -561,6 +622,65 @@ export class ParticleEngine {
     setPerspective(this.projMat, (42 * Math.PI) / 180, this.width / this.height, 0.1, 60.0);
   }
 
+  /**
+   * Hit-test the active 3D particle assembly at CSS pixel coordinates (screenX, screenY).
+   * Returns the front-most matrixIdx directly under the cursor, or null if clicking empty space.
+   */
+  public pickPartAtScreen(screenX: number, screenY: number, explode: number): number | null {
+    const samples = this.pickSamples[this.currentModelIdx];
+    if (!samples) return null;
+
+    const hitRadius = 28;
+    const n = Math.floor(samples.length / 7);
+    const scores = new Float32Array(MAX_PART_MATRICES);
+    const minDepth = new Float32Array(MAX_PART_MATRICES);
+    minDepth.fill(999);
+    const hits = new Uint16Array(MAX_PART_MATRICES);
+
+    for (let i = 0; i < n; i++) {
+      const o = i * 7;
+      const mIdx = Math.min(MAX_PART_MATRICES - 1, Math.max(0, Math.round(samples[o + 6])));
+      const [tx, ty, tz] = transformPointMat4(
+        this.partMatrices,
+        mIdx * 16,
+        samples[o + 0],
+        samples[o + 1],
+        samples[o + 2]
+      );
+      const wx = tx + samples[o + 3] * explode;
+      const wy = ty + samples[o + 4] * explode;
+      const wz = tz + samples[o + 5] * explode;
+
+      const proj = projectToScreen(this.mvpMat, wx, wy, wz, this.width, this.height);
+      if (!proj.visible) continue;
+
+      const dist = Math.hypot(proj.x - screenX, proj.y - screenY);
+      if (dist <= hitRadius) {
+        const proximity = 1 - dist / hitRadius;
+        scores[mIdx] += proximity * proximity;
+        hits[mIdx]++;
+        if (proj.depth < minDepth[mIdx]) {
+          minDepth[mIdx] = proj.depth;
+        }
+      }
+    }
+
+    // Prefer the closest-to-camera part among candidates with clear cursor hits
+    let bestIdx = -1;
+    let bestMetric = -Infinity;
+    for (let k = 0; k < MAX_PART_MATRICES; k++) {
+      if (hits[k] === 0) continue;
+      // Combine front-most depth priority (smaller NDC depth = closer to camera) + density proximity
+      const metric = -minDepth[k] * 4.2 + Math.min(2.2, scores[k] * 0.45);
+      if (metric > bestMetric) {
+        bestMetric = metric;
+        bestIdx = k;
+      }
+    }
+
+    return bestIdx >= 0 ? bestIdx : null;
+  }
+
   public stepAndRender(opts: {
     model: MechanicalModelDef;
     dt: number;
@@ -573,6 +693,7 @@ export class ParticleEngine {
     centerOffsetX: number;
     handWorld: [number, number, number];
     handStrength: number;
+    partInspect?: { matrixIndices: number[]; yaw: number; pitch: number } | null;
   }): void {
     const gl = this.gl;
     const dt = Math.min(0.033, Math.max(0.001, opts.dt));
@@ -588,6 +709,45 @@ export class ParticleEngine {
       setIdentity(this.partMatrices, k * 16);
     }
     opts.model.updateKinematics(opts.kinematicTime, opts.explode, this.partMatrices);
+
+    // Apply optional in-place 360° pivot rotation to the currently selected mechanical part!
+    if (
+      opts.partInspect &&
+      opts.partInspect.matrixIndices.length > 0 &&
+      (Math.abs(opts.partInspect.yaw) > 0.0005 || Math.abs(opts.partInspect.pitch) > 0.0005)
+    ) {
+      const centroids = this.partCentroids[this.currentModelIdx];
+      let pivotX = 0, pivotY = 0, pivotZ = 0;
+      const mList = opts.partInspect.matrixIndices;
+      for (const mIdx of mList) {
+        const lcX = centroids ? centroids[mIdx * 3 + 0] : 0;
+        const lcY = centroids ? centroids[mIdx * 3 + 1] : 0;
+        const lcZ = centroids ? centroids[mIdx * 3 + 2] : 0;
+        const [wx, wy, wz] = transformPointMat4(this.partMatrices, mIdx * 16, lcX, lcY, lcZ);
+        pivotX += wx;
+        pivotY += wy;
+        pivotZ += wz;
+      }
+      pivotX /= mList.length;
+      pivotY /= mList.length;
+      pivotZ /= mList.length;
+
+      setTranslation(this.tmpTNeg, -pivotX, -pivotY, -pivotZ);
+      setRotationY(this.tmpRY, opts.partInspect.yaw);
+      setRotationX(this.tmpRX, opts.partInspect.pitch);
+      setTranslation(this.tmpTPos, pivotX, pivotY, pivotZ);
+
+      multiplyMat4(this.tmpM1, this.tmpRY, this.tmpRX);
+      multiplyMat4(this.tmpM2, this.tmpM1, this.tmpTNeg);
+      multiplyMat4(this.tmpM1, this.tmpTPos, this.tmpM2);
+
+      for (const mIdx of mList) {
+        if (mIdx < 0 || mIdx >= MAX_PART_MATRICES) continue;
+        copyMat4(this.tmpM2, 0, this.partMatrices, mIdx * 16);
+        multiplyMat4(this.tmpM3, this.tmpM1, this.tmpM2);
+        copyMat4(this.partMatrices, mIdx * 16, this.tmpM3, 0);
+      }
+    }
 
     const cosP = Math.cos(opts.pitch);
     const eyeX = Math.sin(opts.yaw) * cosP * opts.zoom;

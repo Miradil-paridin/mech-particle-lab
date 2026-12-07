@@ -67,9 +67,17 @@ class MechParticleApp {
   private autoDemo = false;
   private autoDemoElapsed = 0;
 
-  // Part spotlight / principle card state
+  // Part spotlight, in-place single-part rotation & principle card state
   private selectedPartId: number | null = null;
   private explainCycleTimer = 0;
+  private inspectRotateMode: 'part' | 'assembly' = 'part';
+  private targetPartYaw = 0;
+  private targetPartPitch = 0;
+  private partYaw = 0;
+  private partPitch = 0;
+  private prevSingleHandPos: { x: number; y: number } | null = null;
+  private lastHoverCheckMs = 0;
+  private isSpeaking = false;
 
   // Smooth camera & physical state
   private targetYaw = MECHANICAL_MODELS[0].defaultYaw;
@@ -310,6 +318,11 @@ class MechParticleApp {
 
     this.selectedPartId = part.id;
     this.explainCycleTimer = 0;
+    this.targetPartYaw = 0;
+    this.targetPartPitch = 0;
+    this.partYaw = 0;
+    this.partPitch = 0;
+    this.stopSpeech();
     this.engine.setHighlightedMatrices(part.matrixIndices);
     this.renderPrincipleCard(part, parts.length);
     this.elPrincipleCard.classList.remove('hidden');
@@ -322,11 +335,63 @@ class MechParticleApp {
 
   private clearPartSelection(): void {
     this.selectedPartId = null;
+    this.targetPartYaw = 0;
+    this.targetPartPitch = 0;
+    this.partYaw = 0;
+    this.partPitch = 0;
+    this.stopSpeech();
     this.engine.setHighlightedMatrices(null);
     this.elPrincipleCard.classList.add('hidden');
     if (this.mode === 'assembled') {
       this.targetExplode = 0;
     }
+  }
+
+  private setInspectRotateMode(mode: 'part' | 'assembly'): void {
+    this.inspectRotateMode = mode;
+    $('btn-rot-part').classList.toggle('active', mode === 'part');
+    $('btn-rot-assembly').classList.toggle('active', mode === 'assembly');
+  }
+
+  private stopSpeech(): void {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    this.isSpeaking = false;
+    const btn = document.getElementById('btn-speak-part');
+    if (btn) {
+      btn.classList.remove('speaking');
+      btn.textContent = '🔊 朗读';
+    }
+  }
+
+  private toggleSpeakSelectedPart(): void {
+    if (this.selectedPartId === null) return;
+    if (!('speechSynthesis' in window)) {
+      this.showToast('当前浏览器不支持原生语音朗读');
+      return;
+    }
+    if (this.isSpeaking) {
+      this.stopSpeech();
+      return;
+    }
+    const part = this.currentModel.parts.find((p) => p.id === this.selectedPartId);
+    if (!part) return;
+
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(
+      `${part.name}。${part.principle} 关联课程：${part.courses.join('、')}。`
+    );
+    utter.lang = 'zh-CN';
+    utter.rate = 1.05;
+    utter.onend = () => this.stopSpeech();
+    utter.onerror = () => this.stopSpeech();
+
+    this.isSpeaking = true;
+    const btn = $('btn-speak-part');
+    btn.classList.add('speaking');
+    btn.textContent = '⏹ 停止';
+    window.speechSynthesis.speak(utter);
   }
 
   private renderPrincipleCard(part: MechanicalPartMeta, total: number): void {
@@ -561,22 +626,22 @@ class MechParticleApp {
     const hints =
       this.mode === 'assembled'
         ? [
-            ['张开手', '分层拆解，展开机械爆炸视图'],
-            ['反手翻转', '0.22× 慢速讲解与部件原理卡'],
+            ['单击 3D 零件', '直接选中聚焦、左右把玩并看介绍'],
+            ['拖拽 / A·D 键', '360° 左右转动整机或当前零件'],
+            ['张开手 / 反手', '分层拆解爆炸图或 0.22× 慢速讲解'],
             ['打响指', '20 万粒子涡旋切换下一机械模型'],
-            ['双手分合', '自由缩放与空间姿态旋转'],
           ]
         : this.mode === 'exploded'
           ? [
-              ['点击任意标注', '聚焦该零件并打开机械原理卡'],
+              ['单击任意零件', '高亮聚焦并打开原理介绍与单独旋转'],
+              ['左右拖拽 / 挥手', '360° 旋转当前零件或整机视角'],
               ['握拳', '立即聚合装配，恢复全速啮合'],
-              ['反手翻转', '进入慢速讲解，自动巡检各部件'],
               ['打响指', '切换至下一个机械专业展品'],
             ]
           : [
+              ['单击任意零件', '自由切换讲解部件并左右旋转把玩'],
               ['握拳', '退出慢速讲解并重新装配'],
-              ['张开手', '完全展开爆炸图自由探索'],
-              ['← / → 方向键', '手动切换当前剖析的机械零件'],
+              ['← / → 方向键', '切换当前剖析的机械零件'],
               ['打响指', '涡旋重组切换下一个机构'],
             ];
 
@@ -751,10 +816,46 @@ class MechParticleApp {
       this.showToast('3D 视角已回正');
     });
 
-    // Principle Card controls
+    // Principle Card controls (close, stepper, voice intro, single-part left/right rotation!)
     $('btn-close-principle').addEventListener('click', () => this.clearPartSelection());
+    $('btn-speak-part').addEventListener('click', () => this.toggleSpeakSelectedPart());
     $('btn-prev-part').addEventListener('click', () => this.stepSelectedPart(-1));
     $('btn-next-part').addEventListener('click', () => this.stepSelectedPart(1));
+
+    $('btn-rot-part').addEventListener('click', () => {
+      this.setInspectRotateMode('part');
+      this.showToast('🔄 当前拖拽/手势将原地左右转动选中零件');
+    });
+    $('btn-rot-assembly').addEventListener('click', () => {
+      this.setInspectRotateMode('assembly');
+      this.showToast('🔄 当前拖拽/手势将旋转整机视角');
+    });
+    $('btn-part-rot-left').addEventListener('click', () => {
+      if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+        this.targetPartYaw -= Math.PI / 4;
+      } else {
+        this.targetYaw -= Math.PI / 4;
+      }
+      this.sound.playClick();
+    });
+    $('btn-part-rot-right').addEventListener('click', () => {
+      if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+        this.targetPartYaw += Math.PI / 4;
+      } else {
+        this.targetYaw += Math.PI / 4;
+      }
+      this.sound.playClick();
+    });
+    $('btn-part-rot-reset').addEventListener('click', () => {
+      this.targetPartYaw = 0;
+      this.targetPartPitch = 0;
+      const m = this.currentModel;
+      if (this.inspectRotateMode === 'assembly') {
+        this.targetYaw = m.defaultYaw;
+        this.targetPitch = m.defaultPitch;
+      }
+      this.sound.playClick();
+    });
 
     // Top-right toolbar
     $('btn-camera').addEventListener('click', () => void this.toggleCamera());
@@ -883,19 +984,62 @@ class MechParticleApp {
     });
 
     this.glCanvas.addEventListener('pointermove', (e) => {
-      if (!this.isDragging) return;
+      if (!this.isDragging) {
+        // Lightweight throttled hover cursor feedback (~15Hz) so clickable 3D parts feel tactile
+        const now = performance.now();
+        if (now - this.lastHoverCheckMs > 65) {
+          this.lastHoverCheckMs = now;
+          const rect = this.glCanvas.getBoundingClientRect();
+          const hitMatrix = this.engine.pickPartAtScreen(
+            e.clientX - rect.left,
+            e.clientY - rect.top,
+            this.explode
+          );
+          this.glCanvas.classList.toggle('hover-part', hitMatrix !== null);
+        }
+        return;
+      }
+
       const dx = e.clientX - this.dragStartX;
       const dy = e.clientY - this.dragStartY;
-      if (Math.hypot(dx, dy) > 4) this.dragMoved = true;
+      if (Math.hypot(dx, dy) > 5) this.dragMoved = true;
       this.dragStartX = e.clientX;
       this.dragStartY = e.clientY;
-      this.targetYaw -= dx * 0.0068;
-      this.targetPitch = Math.max(-1.05, Math.min(1.05, this.targetPitch + dy * 0.0055));
+
+      if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+        // Rotate ONLY the selected 3D mechanical part around its own center!
+        this.targetPartYaw += dx * 0.0085;
+        this.targetPartPitch = Math.max(-1.25, Math.min(1.25, this.targetPartPitch + dy * 0.0075));
+      } else {
+        // Rotate the whole 3D mechanical assembly smoothly 360°
+        this.targetYaw -= dx * 0.0068;
+        this.targetPitch = Math.max(-1.05, Math.min(1.05, this.targetPitch + dy * 0.0055));
+      }
     });
 
     this.glCanvas.addEventListener('pointerup', (e) => {
-      if (this.isDragging && !this.dragMoved && this.selectedPartId !== null && this.mode !== 'slow_explain') {
-        this.clearPartSelection();
+      if (this.isDragging && !this.dragMoved) {
+        // Direct 3D single-click part picking!
+        const rect = this.glCanvas.getBoundingClientRect();
+        const hitMatrix = this.engine.pickPartAtScreen(
+          e.clientX - rect.left,
+          e.clientY - rect.top,
+          this.explode
+        );
+        if (hitMatrix !== null) {
+          const hitPart = this.currentModel.parts.find((p) =>
+            p.matrixIndices.includes(hitMatrix)
+          );
+          if (hitPart) {
+            this.autoDemo = false;
+            this.stopVirtualHandShow();
+            $('btn-demo').classList.remove('active');
+            this.selectPart(hitPart.id, true);
+            this.showToast(`🔍 已选中「${hitPart.name}」· 拖拽或按 A/D 可左右转动观察`, 2.8);
+          }
+        } else if (this.selectedPartId !== null && this.mode !== 'slow_explain') {
+          this.clearPartSelection();
+        }
       }
       this.isDragging = false;
       try {
@@ -922,6 +1066,20 @@ class MechParticleApp {
         if (idx < this.models.length) {
           this.stopVirtualHandShow();
           this.switchModel(idx, true);
+        }
+      }
+      else if (key === 'a') {
+        if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+          this.targetPartYaw -= 0.42;
+        } else {
+          this.targetYaw -= 0.42;
+        }
+      }
+      else if (key === 'd') {
+        if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+          this.targetPartYaw += 0.42;
+        } else {
+          this.targetYaw += 0.42;
         }
       }
       else if (key === 'f') { this.stopVirtualHandShow(); this.setMode('assembled'); }
@@ -1077,6 +1235,7 @@ class MechParticleApp {
       this.lastAppliedGesture = gestureRes.activeGesture;
 
       if (gestureRes.activeGesture === 'TWO_HANDS') {
+        this.prevSingleHandPos = null;
         this.targetZoom = Math.max(3.6, Math.min(10.5, this.targetZoom - gestureRes.twoHandScaleDelta));
         this.targetYaw += gestureRes.twoHandYawDelta;
         this.targetPitch = Math.max(-1.0, Math.min(1.0, this.targetPitch + gestureRes.twoHandPitchDelta));
@@ -1086,8 +1245,29 @@ class MechParticleApp {
         handWorld = [hx * 2.1, -hy * 1.6, 0.35];
         handStrength = gestureRes.activeGesture === 'OPEN_PALM' ? 0.55 : 0.25;
         if (!this.isDragging) {
-          this.targetYaw += (hx * 0.65 - (this.targetYaw - this.currentModel.defaultYaw)) * dt * 0.7;
+          // Continuous 360° left/right hand-swipe rotation (supports both whole machine & selected single part!)
+          if (this.prevSingleHandPos) {
+            const dhx = hx - this.prevSingleHandPos.x;
+            const dhy = hy - this.prevSingleHandPos.y;
+            if (Math.abs(dhx) > 0.004) {
+              if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+                this.targetPartYaw += dhx * 3.2;
+              } else {
+                this.targetYaw -= dhx * 2.8;
+              }
+            }
+            if (Math.abs(dhy) > 0.006) {
+              if (this.selectedPartId !== null && this.inspectRotateMode === 'part') {
+                this.targetPartPitch = Math.max(-1.1, Math.min(1.1, this.targetPartPitch + dhy * 1.6));
+              } else {
+                this.targetPitch = Math.max(-0.95, Math.min(0.95, this.targetPitch + dhy * 1.3));
+              }
+            }
+          }
+          this.prevSingleHandPos = { x: hx, y: hy };
         }
+      } else {
+        this.prevSingleHandPos = null;
       }
     }
 
@@ -1129,6 +1309,8 @@ class MechParticleApp {
     this.yaw += (this.targetYaw - this.yaw) * ease;
     this.pitch += (this.targetPitch - this.pitch) * ease;
     this.zoom += (this.targetZoom - this.zoom) * ease;
+    this.partYaw += (this.targetPartYaw - this.partYaw) * ease;
+    this.partPitch += (this.targetPartPitch - this.partPitch) * ease;
     this.explode += (this.targetExplode - this.explode) * (1 - Math.exp(-dt * 4.8));
     this.speedFactor += (this.targetSpeedFactor - this.speedFactor) * (1 - Math.exp(-dt * 5.0));
     this.kinematicTime += dt * this.speedFactor * this.config.kinematicSpeed;
@@ -1136,6 +1318,11 @@ class MechParticleApp {
     const hasCard = !this.elPrincipleCard.classList.contains('hidden');
     const centerOffsetX = this.cleanMode ? 0 : (hasCard ? 0.0 : 0.14);
     const effectiveZoom = this.zoom + this.explode * 1.48;
+
+    const selectedPartObj =
+      this.selectedPartId !== null
+        ? this.currentModel.parts.find((p) => p.id === this.selectedPartId)
+        : null;
 
     this.engine.stepAndRender({
       model: this.currentModel,
@@ -1149,6 +1336,13 @@ class MechParticleApp {
       centerOffsetX,
       handWorld,
       handStrength,
+      partInspect: selectedPartObj
+        ? {
+            matrixIndices: selectedPartObj.matrixIndices,
+            yaw: this.partYaw,
+            pitch: this.partPitch,
+          }
+        : null,
     });
 
     this.overlay.render({
