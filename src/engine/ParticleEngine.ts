@@ -1,7 +1,8 @@
-import { MechanicalModelDef } from '../types';
+import { MAX_PART_MATRICES, MechanicalModelDef } from '../types';
 import {
   createMat4,
   multiplyMat4,
+  setIdentity,
   setLookAt,
   setPerspective,
 } from '../math/mat4';
@@ -23,7 +24,7 @@ layout(location = 5) in vec3 a_explodeOffset;
 layout(location = 6) in vec3 a_targetColor;
 layout(location = 7) in vec2 a_partMeta;
 
-uniform mat4 u_partMatrices[16];
+uniform mat4 u_partMatrices[${MAX_PART_MATRICES}];
 uniform float u_dt;
 uniform float u_time;
 uniform float u_explode;
@@ -37,7 +38,7 @@ out vec3 v_color;
 out vec2 v_sizeSeed;
 
 void main() {
-  int idx = clamp(int(a_partMeta.x + 0.5), 0, 15);
+  int idx = clamp(int(a_partMeta.x + 0.5), 0, ${MAX_PART_MATRICES - 1});
   float seed = a_sizeSeed.y;
 
   // Exact rigid/kinematic part transform + per-particle explode offset
@@ -73,14 +74,12 @@ void main() {
   }
 
   vec3 nextVel = a_vel + acc * u_dt;
-  // Clamp extreme velocities for numerical stability
   float speed = length(nextVel);
   if (speed > 26.0) {
     nextVel = (nextVel / speed) * 26.0;
   }
   vec3 nextPos = a_pos + nextVel * u_dt;
 
-  // Smoothly transition color and particle size multiplier
   float colorRate = clamp(u_dt * (5.2 + 3.0 * u_morphPulse), 0.0, 1.0);
   v_pos = nextPos;
   v_vel = nextVel;
@@ -107,14 +106,14 @@ uniform mat4 u_mvp;
 uniform mat4 u_view;
 uniform float u_dpr;
 uniform float u_sizeScale;
-uniform float u_highlightMask[16];
+uniform float u_highlightMask[${MAX_PART_MATRICES}];
 uniform float u_time;
 
 out vec3 v_color;
 out float v_alpha;
 
 void main() {
-  int idx = clamp(int(a_partMeta.x + 0.5), 0, 15);
+  int idx = clamp(int(a_partMeta.x + 0.5), 0, ${MAX_PART_MATRICES - 1});
   float hl = u_highlightMask[idx];
 
   vec4 viewPos = u_view * vec4(a_pos, 1.0);
@@ -127,7 +126,6 @@ void main() {
   float basePt = (10.6 / depth) * a_sizeSeed.x * u_sizeScale * u_dpr;
   gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.18 : 1.0), 1.15 * u_dpr, 11.0 * u_dpr);
 
-  // Subtle depth-based atmospheric boost & highlight brilliance
   float depthFade = clamp(1.26 - (depth - 3.5) * 0.068, 0.56, 1.24);
   v_color = a_color * (1.02 + speedGlow) * twinkle * (hl > 1.1 ? 1.28 : 1.0);
   v_alpha = clamp(0.48 * depthFade * hl + speedGlow * 0.24, 0.14, 0.96);
@@ -147,7 +145,6 @@ void main() {
   float d2 = dot(p, p);
   if (d2 > 0.25) discard;
 
-  // Crisp glowing pin-point core + soft holographic aura
   float core = exp(-d2 * 22.0);
   float halo = exp(-d2 * 6.5) * 0.34;
   float intensity = core + halo;
@@ -218,12 +215,12 @@ export class ParticleEngine {
 
   private uReticleMvp!: WebGLUniformLocation | null;
 
-  // Camera & matrices
+  // Camera & matrices (32 independent part slots!)
   public readonly projMat = createMat4();
   public readonly viewMat = createMat4();
   public readonly mvpMat = createMat4();
-  public readonly partMatrices = new Float32Array(16 * 16);
-  public readonly highlightMask = new Float32Array(16);
+  public readonly partMatrices = new Float32Array(MAX_PART_MATRICES * 16);
+  public readonly highlightMask = new Float32Array(MAX_PART_MATRICES);
 
   private width = 1280;
   private height = 720;
@@ -246,16 +243,18 @@ export class ParticleEngine {
     }
     this.gl = gl;
     this.highlightMask.fill(1.0);
+    for (let k = 0; k < MAX_PART_MATRICES; k++) setIdentity(this.partMatrices, k * 16);
 
     this.initPrograms();
     this.dynamicVBOs = this.initDynamicBuffers();
-    this.initModelBuffers(models);
+    for (const model of models) {
+      this.addModel(model);
+    }
     this.initReticle();
 
     this.transformFeedback = gl.createTransformFeedback()!;
     this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
 
-    // Seed initial particles cleanly onto model 0's initial positions so frame 1 looks stunning immediately
     models[0].updateKinematics(0, 0, this.partMatrices);
     this.seedInitialPositions(models[0]);
   }
@@ -339,7 +338,6 @@ export class ParticleEngine {
 
   private seedInitialPositions(firstModel: MechanicalModelDef): void {
     const gl = this.gl;
-    // Build initial dynamic buffer with slight spherical spread so startup looks like instant luminous assembly
     const initData = new Float32Array(MAX_PARTICLES * DYNAMIC_STRIDE);
     const geom = firstModel.buildParticles(MAX_PARTICLES);
     const src = geom.data;
@@ -348,14 +346,13 @@ export class ParticleEngine {
       const si = i * PARTICLE_STRIDE;
       const di = i * DYNAMIC_STRIDE;
       const seed = ((i * 2654435761) >>> 0) / 4294967296;
-      const mIdx = Math.min(15, Math.max(0, Math.round(src[si + 9]))) * 16;
+      const mIdx = Math.min(MAX_PART_MATRICES - 1, Math.max(0, Math.round(src[si + 9]))) * 16;
       const lx = src[si + 0], ly = src[si + 1], lz = src[si + 2];
       const m = this.partMatrices;
       const wx = m[mIdx + 0] * lx + m[mIdx + 4] * ly + m[mIdx + 8] * lz + m[mIdx + 12];
       const wy = m[mIdx + 1] * lx + m[mIdx + 5] * ly + m[mIdx + 9] * lz + m[mIdx + 13];
       const wz = m[mIdx + 2] * lx + m[mIdx + 6] * ly + m[mIdx + 10] * lz + m[mIdx + 14];
 
-      // Start gently expanded by 1.35x so opening frames softly snap into crystal clarity
       initData[di + 0] = wx * 1.28;
       initData[di + 1] = wy * 1.28;
       initData[di + 2] = wz * 1.28;
@@ -376,75 +373,95 @@ export class ParticleEngine {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  private initModelBuffers(models: MechanicalModelDef[]): void {
+  /** Dynamically upload a new procedural or imported model VBO + VAOs at runtime */
+  public addModel(model: MechanicalModelDef): number {
     const gl = this.gl;
     const dynBytes = DYNAMIC_STRIDE * 4;
     const tgtBytes = PARTICLE_STRIDE * 4;
 
-    for (const model of models) {
-      const geom = model.buildParticles(MAX_PARTICLES);
-      const tgtVBO = gl.createBuffer()!;
+    const geom = model.buildParticles(MAX_PARTICLES);
+    const tgtVBO = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, tgtVBO);
+    gl.bufferData(gl.ARRAY_BUFFER, geom.data, gl.STATIC_DRAW);
+
+    const uVaoPair: [WebGLVertexArrayObject, WebGLVertexArrayObject] = [
+      gl.createVertexArray()!,
+      gl.createVertexArray()!,
+    ];
+    const rVaoPair: [WebGLVertexArrayObject, WebGLVertexArrayObject] = [
+      gl.createVertexArray()!,
+      gl.createVertexArray()!,
+    ];
+
+    for (let p = 0; p < 2; p++) {
+      gl.bindVertexArray(uVaoPair[p]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicVBOs[p]);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, dynBytes, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, dynBytes, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, dynBytes, 24);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, dynBytes, 36);
+
       gl.bindBuffer(gl.ARRAY_BUFFER, tgtVBO);
-      gl.bufferData(gl.ARRAY_BUFFER, geom.data, gl.STATIC_DRAW);
-      this.targetVBOs.push(tgtVBO);
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 3, gl.FLOAT, false, tgtBytes, 0);
+      gl.enableVertexAttribArray(5);
+      gl.vertexAttribPointer(5, 3, gl.FLOAT, false, tgtBytes, 12);
+      gl.enableVertexAttribArray(6);
+      gl.vertexAttribPointer(6, 3, gl.FLOAT, false, tgtBytes, 24);
+      gl.enableVertexAttribArray(7);
+      gl.vertexAttribPointer(7, 2, gl.FLOAT, false, tgtBytes, 36);
 
-      const uVaoPair: [WebGLVertexArrayObject, WebGLVertexArrayObject] = [
-        gl.createVertexArray()!,
-        gl.createVertexArray()!,
-      ];
-      const rVaoPair: [WebGLVertexArrayObject, WebGLVertexArrayObject] = [
-        gl.createVertexArray()!,
-        gl.createVertexArray()!,
-      ];
+      gl.bindVertexArray(rVaoPair[p]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicVBOs[p]);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, dynBytes, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, dynBytes, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, dynBytes, 24);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, dynBytes, 36);
 
-      for (let p = 0; p < 2; p++) {
-        // Update VAO reads dynamicVBO[p] + tgtVBO
-        gl.bindVertexArray(uVaoPair[p]);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicVBOs[p]);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, dynBytes, 0);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, dynBytes, 12);
-        gl.enableVertexAttribArray(2);
-        gl.vertexAttribPointer(2, 3, gl.FLOAT, false, dynBytes, 24);
-        gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, dynBytes, 36);
+      gl.bindBuffer(gl.ARRAY_BUFFER, tgtVBO);
+      gl.enableVertexAttribArray(7);
+      gl.vertexAttribPointer(7, 2, gl.FLOAT, false, tgtBytes, 36);
+    }
 
-        gl.bindBuffer(gl.ARRAY_BUFFER, tgtVBO);
-        gl.enableVertexAttribArray(4);
-        gl.vertexAttribPointer(4, 3, gl.FLOAT, false, tgtBytes, 0);
-        gl.enableVertexAttribArray(5);
-        gl.vertexAttribPointer(5, 3, gl.FLOAT, false, tgtBytes, 12);
-        gl.enableVertexAttribArray(6);
-        gl.vertexAttribPointer(6, 3, gl.FLOAT, false, tgtBytes, 24);
-        gl.enableVertexAttribArray(7);
-        gl.vertexAttribPointer(7, 2, gl.FLOAT, false, tgtBytes, 36);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-        // Render VAO reads dynamicVBO[p] + partMeta from tgtVBO
-        gl.bindVertexArray(rVaoPair[p]);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.dynamicVBOs[p]);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, dynBytes, 0);
-        gl.enableVertexAttribArray(1);
-        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, dynBytes, 12);
-        gl.enableVertexAttribArray(2);
-        gl.vertexAttribPointer(2, 3, gl.FLOAT, false, dynBytes, 24);
-        gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, dynBytes, 36);
+    this.targetVBOs.push(tgtVBO);
+    this.updateVAOs.push(uVaoPair);
+    this.renderVAOs.push(rVaoPair);
+    return this.targetVBOs.length - 1;
+  }
 
-        gl.bindBuffer(gl.ARRAY_BUFFER, tgtVBO);
-        gl.enableVertexAttribArray(7);
-        gl.vertexAttribPointer(7, 2, gl.FLOAT, false, tgtBytes, 36);
-      }
+  /** Cleanly release GPU VBO/VAOs for a deleted custom model */
+  public removeModel(idx: number): void {
+    if (idx < 0 || idx >= this.targetVBOs.length) return;
+    const gl = this.gl;
+    gl.bindVertexArray(null);
+    gl.deleteBuffer(this.targetVBOs[idx]);
+    gl.deleteVertexArray(this.updateVAOs[idx][0]);
+    gl.deleteVertexArray(this.updateVAOs[idx][1]);
+    gl.deleteVertexArray(this.renderVAOs[idx][0]);
+    gl.deleteVertexArray(this.renderVAOs[idx][1]);
 
-      gl.bindVertexArray(null);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      this.updateVAOs.push(uVaoPair);
-      this.renderVAOs.push(rVaoPair);
+    this.targetVBOs.splice(idx, 1);
+    this.updateVAOs.splice(idx, 1);
+    this.renderVAOs.splice(idx, 1);
+
+    if (this.currentModelIdx >= this.targetVBOs.length) {
+      this.currentModelIdx = Math.max(0, this.targetVBOs.length - 1);
+    } else if (this.currentModelIdx > idx) {
+      this.currentModelIdx--;
     }
   }
 
-  /** Subtle 3D holographic engineering reticle rings & crosshair ticks behind the assembly */
   private initReticle(): void {
     const gl = this.gl;
     const verts: number[] = [];
@@ -476,12 +493,10 @@ export class ParticleEngine {
       }
     };
 
-    // Subtle concentric blueprint calibration rings
     addCircle(2.35, 'xz', 96, 0.09, -1.68);
     addCircle(3.10, 'xz', 120, 0.055, -1.68);
     addCircle(2.55, 'xy', 96, 0.05, -0.8);
 
-    // Degree tick marks around ground calibration ring
     for (let i = 0; i < 36; i++) {
       const a = (i / 36) * Math.PI * 2;
       const major = i % 3 === 0;
@@ -494,7 +509,6 @@ export class ParticleEngine {
       );
     }
 
-    // Subtle axis hairlines on ground plane
     pushLine(-3.4, -1.68, 0, 3.4, -1.68, 0, 0.07);
     pushLine(0, -1.68, -3.4, 0, -1.68, 3.4, 0.07);
 
@@ -515,7 +529,8 @@ export class ParticleEngine {
   }
 
   public setModelIndex(idx: number, triggerVortex = true): void {
-    if (idx === this.currentModelIdx) return;
+    if (idx < 0 || idx >= this.targetVBOs.length) return;
+    if (idx === this.currentModelIdx && !triggerVortex) return;
     this.currentModelIdx = idx;
     if (triggerVortex) {
       this.morphPulse = 1.0;
@@ -527,10 +542,9 @@ export class ParticleEngine {
       this.highlightMask.fill(1.0);
       return;
     }
-    // Keep dimmed structure readable as a crisp holographic blueprint ghost while spotlight blazes
     this.highlightMask.fill(0.50);
     for (const i of indices) {
-      if (i >= 0 && i < 16) {
+      if (i >= 0 && i < MAX_PART_MATRICES) {
         this.highlightMask[i] = 1.62;
       }
     }
@@ -563,30 +577,29 @@ export class ParticleEngine {
     const gl = this.gl;
     const dt = Math.min(0.033, Math.max(0.001, opts.dt));
 
-    // Decay vortex morph impulse smoothly
     if (this.morphPulse > 0.001) {
       this.morphPulse = Math.max(0, this.morphPulse - dt * 1.18);
     } else {
       this.morphPulse = 0;
     }
 
-    // 1. Update exact per-part mechanical kinematics on CPU (<0.05ms)
+    // Pre-fill all 32 slots with identity so both 16-part built-ins & custom models are always safe
+    for (let k = 0; k < MAX_PART_MATRICES; k++) {
+      setIdentity(this.partMatrices, k * 16);
+    }
     opts.model.updateKinematics(opts.kinematicTime, opts.explode, this.partMatrices);
 
-    // 2. Compute camera matrices + screen-space horizontal framing offset (invariant to yaw!)
     const cosP = Math.cos(opts.pitch);
     const eyeX = Math.sin(opts.yaw) * cosP * opts.zoom;
     const eyeY = Math.sin(opts.pitch) * opts.zoom;
     const eyeZ = Math.cos(opts.yaw) * cosP * opts.zoom;
     setLookAt(this.viewMat, eyeX, eyeY, eyeZ, 0.0, 0.0, 0.0, 0, 1, 0);
-    // Asymmetric NDC horizontal shift keeps the model centered between left HUD & viewport edge
     this.projMat[8] = -opts.centerOffsetX;
     multiplyMat4(this.mvpMat, this.projMat, this.viewMat);
 
     const readIdx = this.pingPong;
     const writeIdx = 1 - this.pingPong;
 
-    // 3. WebGL2 Transform Feedback Pass (simulates ALL active particles on GPU!)
     gl.useProgram(this.updateProgram);
     gl.uniformMatrix4fv(this.uUpdatePartMats, false, this.partMatrices);
     gl.uniform1f(this.uUpdateDt, dt);
@@ -606,31 +619,26 @@ export class ParticleEngine {
     gl.endTransformFeedback();
     gl.disable(gl.RASTERIZER_DISCARD);
 
-    // Unbind TF target before render pass to keep WebGL2 strictly compliant
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
     gl.bindVertexArray(null);
 
-    // 4. Render Pass (transparent clear so optional low-opacity webcam video glows subtly behind!)
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
 
-    // 4a. Subtle 3D holographic CAD reticle rings
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.reticleProgram);
     gl.uniformMatrix4fv(this.uReticleMvp, false, this.mvpMat);
     gl.bindVertexArray(this.reticleVAO);
     gl.drawArrays(gl.LINES, 0, this.reticleVertexCount);
 
-    // 4b. 200,000 Additive Glowing Particles in a single GPU draw call!
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     gl.useProgram(this.renderProgram);
     gl.uniformMatrix4fv(this.uRenderMvp, false, this.mvpMat);
     gl.uniformMatrix4fv(this.uRenderView, false, this.viewMat);
     gl.uniform1f(this.uRenderDpr, this.dpr);
-    // Compensate point size gracefully when user lowers density slider
     const densityComp = Math.sqrt(MAX_PARTICLES / Math.max(40000, this.activeParticleCount));
     gl.uniform1f(this.uRenderSizeScale, densityComp);
     gl.uniform1fv(this.uRenderHighlight, this.highlightMask);

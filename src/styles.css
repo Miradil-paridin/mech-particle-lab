@@ -795,17 +795,38 @@ body.clean-mode #principle-card {
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 44px);
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px;
+  padding: 5px 6px;
   border-radius: 999px;
-  background: rgba(9, 14, 25, 0.78);
+  background: rgba(9, 14, 25, 0.80);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--glass-border);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
   z-index: 10;
+}
+
+.model-pills-container {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: calc(100vw - 180px);
+}
+
+.model-pills-container::-webkit-scrollbar {
+  display: none;
+}
+
+.switcher-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
 }
 
 .model-pill {
@@ -821,6 +842,7 @@ body.clean-mode #principle-card {
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.22s ease;
 }
 
@@ -836,12 +858,106 @@ body.clean-mode #principle-card {
   box-shadow: 0 0 18px rgba(88, 213, 255, 0.16);
 }
 
+.model-pill.import-pill {
+  color: #9be8ff;
+  border-color: rgba(88, 213, 255, 0.30);
+  background: rgba(88, 213, 255, 0.09);
+  padding: 7px 13px;
+}
+
+.model-pill.import-pill:hover {
+  color: #ffffff;
+  border-color: rgba(88, 213, 255, 0.65);
+  background: rgba(88, 213, 255, 0.20);
+  box-shadow: 0 0 18px rgba(88, 213, 255, 0.26);
+}
+
+.model-pill.import-pill.loading {
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.import-plus {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pill-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  margin-right: -4px;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+  color: rgba(210, 226, 248, 0.65);
+  transition: all 0.16s ease;
+}
+
+.pill-remove:hover {
+  background: rgba(255, 77, 90, 0.28);
+  color: #ff9ca4;
+}
+
 .pill-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--dot, var(--cyan));
   box-shadow: 0 0 9px var(--dot, var(--cyan));
+}
+
+/* Full-screen Drag & Drop Import Overlay */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 6, 14, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  z-index: 40;
+  transition: opacity 0.2s ease;
+}
+
+.drop-overlay.hidden {
+  display: none;
+}
+
+.drop-card {
+  width: min(520px, calc(100vw - 48px));
+  padding: 34px 28px;
+  text-align: center;
+  border: 1.5px dashed rgba(88, 213, 255, 0.58);
+  background: rgba(9, 15, 28, 0.90);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7), 0 0 40px rgba(88, 213, 255, 0.18);
+}
+
+.drop-icon {
+  font-size: 38px;
+  margin-bottom: 10px;
+}
+
+.drop-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 8px;
+}
+
+.drop-sub {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #b7daf8;
+}
+
+.drop-tip {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 /* Gesture Edge Toast */

@@ -287,21 +287,39 @@
         </div>
       </aside>
 
-      <!-- Bottom-Center Model Switcher -->
+      <!-- Bottom-Center Model Switcher (Built-in + Persisted Custom Models + Import Button) -->
       <nav id="model-switcher" class="glass-fade" aria-label="机械模型切换">
-        <button class="model-pill active" data-model="0">
-          <span class="pill-dot" style="--dot:#58d5ff"></span>
-          <span>行星齿轮减速器</span>
+        <div id="model-pills-container" class="model-pills-container"></div>
+        <span class="switcher-sep" aria-hidden="true"></span>
+        <button
+          class="model-pill import-pill"
+          id="btn-import-model"
+          type="button"
+          title="导入本地 3D 模型或 .mechlab.zip 装配包（支持多选配套文件与 STEP/STP）"
+        >
+          <span class="import-plus">+</span>
+          <span>导入模型</span>
         </button>
-        <button class="model-pill" data-model="1">
-          <span class="pill-dot" style="--dot:#ff8f40"></span>
-          <span>四缸往复式内燃机</span>
-        </button>
-        <button class="model-pill" data-model="2">
-          <span class="pill-dot" style="--dot:#c084fc"></span>
-          <span>六轴工业机械臂</span>
-        </button>
+        <input
+          type="file"
+          id="model-file-input"
+          multiple
+          hidden
+          accept=".glb,.gltf,.obj,.fbx,.stl,.ply,.dae,.3mf,.3ds,.step,.stp,.iges,.igs,.zip,.json,.bin,.mtl,.png,.jpg,.jpeg,.webp"
+        />
       </nav>
+
+      <!-- Full-Screen Drag & Drop Overlay -->
+      <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+        <div class="drop-card glass-panel">
+          <div class="drop-icon">⚙️</div>
+          <div class="drop-title">松开即可导入 3D 机械模型</div>
+          <div class="drop-sub">
+            支持 <strong>GLB / glTF / OBJ / FBX / STL / PLY / DAE / 3MF / 3DS / STEP / IGES</strong> 及 <strong>.mechlab.zip</strong>
+          </div>
+          <div class="drop-tip">可一次多选或拖入配套文件（.bin / .mtl / 贴图 / mechlab.manifest.json），全程本地浏览器处理</div>
+        </div>
+      </div>
 
       <!-- Subtle Toast Feedback for Gesture Edges (Snap / Mode Switch / Camera Notice) -->
       <div id="gesture-toast" class="gesture-toast" aria-live="assertive"></div>

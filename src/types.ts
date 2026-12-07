@@ -1,3 +1,5 @@
+export const MAX_PART_MATRICES = 32;
+
 export type GestureName =
   | 'NONE'
   | 'FIST'
@@ -7,6 +9,18 @@ export type GestureName =
   | 'TWO_HANDS';
 
 export type ShowcaseMode = 'assembled' | 'exploded' | 'slow_explain';
+
+export type MotionType = 'static' | 'spin' | 'reciprocate' | 'oscillate';
+export type MotionAxis = 'x' | 'y' | 'z';
+
+export interface PartMotionSpec {
+  type: MotionType;
+  axis?: MotionAxis;
+  speed?: number;
+  amplitude?: number;
+  phase?: number;
+  direction?: 1 | -1;
+}
 
 export interface PartSpecItem {
   label: string;
@@ -32,6 +46,7 @@ export interface MechanicalPartMeta {
   formula: string;
   specs: PartSpecItem[];
   courses: string[];
+  motion?: PartMotionSpec;
 }
 
 export interface ParticleGeometryData {
@@ -51,10 +66,15 @@ export interface MechanicalModelDef {
   defaultYaw: number;
   defaultPitch: number;
   defaultZoom: number;
+  isCustom?: boolean;
+  /** True when an imported model was a single welded topological shell (uses particle cloud disperse) */
+  isSingleShellFallback?: boolean;
+  sourceFormat?: string;
+  accentDot?: string;
   parts: MechanicalPartMeta[];
-  /** Generate 200k particle static buffer */
+  /** Generate or return 200k particle static buffer */
   buildParticles: (count: number) => ParticleGeometryData;
-  /** Fill up to 16 4x4 column-major matrices (length = 16 * 16 = 256 floats) */
+  /** Fill up to 32 4x4 column-major matrices (length = 32 * 16 = 512 floats) */
   updateKinematics: (
     timeSec: number,
     explode: number,
@@ -62,15 +82,42 @@ export interface MechanicalModelDef {
   ) => void;
 }
 
+export interface ManifestPartEntry {
+  meshName: string;
+  name: string;
+  enName?: string;
+  shortTag?: string;
+  accentColor?: string;
+  explodeOffset?: [number, number, number];
+  principle?: string;
+  formula?: string;
+  specs?: PartSpecItem[];
+  courses?: string[];
+  motion?: PartMotionSpec;
+}
+
+export interface MechLabManifest {
+  schemaVersion: 1;
+  id?: string;
+  name: string;
+  category?: string;
+  pipeline?: string;
+  modelFile?: string;
+  defaultYaw?: number;
+  defaultPitch?: number;
+  defaultZoom?: number;
+  parts: ManifestPartEntry[];
+}
+
 export interface GestureConfig {
-  fistThreshold: number;      // openness below this => FIST
-  openThreshold: number;      // openness above this => OPEN_PALM
-  snapPinchDist: number;      // thumb-middle normalized dist to arm snap
-  snapVelocity: number;       // normalized velocity impulse required for snap
-  holdMs: number;             // debounce hold time for static poses
-  kinematicSpeed: number;     // base animation speed multiplier
-  cameraOpacity: number;      // 0..0.55 subtle webcam overlay opacity
-  particleCount: number;      // 80000..200000
+  fistThreshold: number;
+  openThreshold: number;
+  snapPinchDist: number;
+  snapVelocity: number;
+  holdMs: number;
+  kinematicSpeed: number;
+  cameraOpacity: number;
+  particleCount: number;
 }
 
 export interface HandLandmarkPoint {
@@ -96,7 +143,6 @@ export interface GestureFrameResult {
   opennessMeter: number;
   snapImpulseMeter: number;
   backhandMeter: number;
-  /** Continuous manipulation deltas / targets */
   twoHandScaleDelta: number;
   twoHandYawDelta: number;
   twoHandPitchDelta: number;

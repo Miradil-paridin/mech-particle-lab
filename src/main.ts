@@ -9,14 +9,24 @@ import {
 import { DouyinDirectorRecorder } from './recorder/DouyinDirectorRecorder';
 import { OverlayRenderer } from './ui/OverlayRenderer';
 import { SoundFX } from './audio/SoundFX';
+import { importModelFiles } from './importer/modelImporter';
+import { hydrateCustomModel } from './importer/meshSplitter';
+import {
+  deleteCustomModelRecord,
+  loadAllCustomModelRecords,
+  saveCustomModelRecord,
+} from './importer/storageDB';
 import {
   DEFAULT_GESTURE_CONFIG,
   GestureConfig,
   GestureFrameResult,
   GestureName,
+  MechanicalModelDef,
   MechanicalPartMeta,
   ShowcaseMode,
 } from './types';
+
+const BUILTIN_DOT_COLORS = ['#58d5ff', '#ff8f40', '#c084fc'];
 
 declare global {
   interface Window {
@@ -38,6 +48,7 @@ class MechParticleApp {
   private videoEl = $('webcam-video') as HTMLVideoElement;
 
   private engine: ParticleEngine;
+  private models: MechanicalModelDef[] = [...MECHANICAL_MODELS];
   private gestureEngine = new GestureEngine();
   private virtualHand = new VirtualHandChoreographer();
   private recorder: DouyinDirectorRecorder;
@@ -101,6 +112,11 @@ class MechParticleApp {
   private elGestureText = $('gesture-text');
   private elGuideList = $('guide-list');
   private elToast = $('gesture-toast');
+  private elModelPillsContainer = $('model-pills-container');
+  private elImportBtn = $('btn-import-model');
+  private elFileInput = $('model-file-input') as HTMLInputElement;
+  private elDropOverlay = $('drop-overlay');
+  private dragDepth = 0;
 
   private elPrincipleCard = $('principle-card');
   private elPSwatch = $('p-swatch');
@@ -125,7 +141,7 @@ class MechParticleApp {
 
     this.engine = new ParticleEngine(
       this.glCanvas,
-      MECHANICAL_MODELS,
+      this.models,
       this.isManualStep
     );
     this.engine.activeParticleCount = this.config.particleCount;
@@ -154,10 +170,15 @@ class MechParticleApp {
     });
 
     this.bindUIEvents();
+    this.bindImportAndDragDrop();
     this.bindPointerAndKeyboard();
-    this.syncModelUI(false);
+    this.renderModelSwitcherPills();
+    this.syncModelUI(true);
     this.syncModeUI();
     this.syncSlidersFromConfig();
+    if (!this.isManualStep) {
+      void this.restorePersistedCustomModels();
+    }
 
     window.addEventListener('resize', this.handleResize);
 
@@ -212,7 +233,7 @@ class MechParticleApp {
   };
 
   private get currentModel() {
-    return MECHANICAL_MODELS[this.modelIndex];
+    return this.models[this.modelIndex];
   }
 
   private showToast(msg: string, durationSec = 2.1): void {
@@ -230,7 +251,7 @@ class MechParticleApp {
 
   public switchModel(idx: number, withVortex = true, reason?: string): void {
     const nextIdx =
-      ((idx % MECHANICAL_MODELS.length) + MECHANICAL_MODELS.length) % MECHANICAL_MODELS.length;
+      ((idx % this.models.length) + this.models.length) % this.models.length;
     if (nextIdx === this.modelIndex && withVortex) return;
     this.modelIndex = nextIdx;
     this.engine.setModelIndex(nextIdx, withVortex);
@@ -338,10 +359,187 @@ class MechParticleApp {
     this.overlay.bindModelParts(m.parts);
 
     if (updateSwitchers) {
-      document.querySelectorAll<HTMLButtonElement>('.model-pill').forEach((btn) => {
-        btn.classList.toggle('active', Number(btn.dataset.model) === this.modelIndex);
-      });
+      this.elModelPillsContainer
+        .querySelectorAll<HTMLButtonElement>('.model-pill[data-model]')
+        .forEach((btn) => {
+          btn.classList.toggle('active', Number(btn.dataset.model) === this.modelIndex);
+        });
     }
+  }
+
+  private renderModelSwitcherPills(): void {
+    this.elModelPillsContainer.innerHTML = '';
+    this.models.forEach((model, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `model-pill${idx === this.modelIndex ? ' active' : ''}`;
+      btn.dataset.model = String(idx);
+      const dotColor = model.accentDot || BUILTIN_DOT_COLORS[idx % BUILTIN_DOT_COLORS.length];
+
+      const dot = document.createElement('span');
+      dot.className = 'pill-dot';
+      dot.style.setProperty('--dot', dotColor);
+      btn.appendChild(dot);
+
+      const label = document.createElement('span');
+      label.textContent = model.name;
+      btn.appendChild(label);
+
+      if (model.isCustom) {
+        const rm = document.createElement('span');
+        rm.className = 'pill-remove';
+        rm.title = `删除自定义模型「${model.name}」`;
+        rm.textContent = '×';
+        rm.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          void this.removeCustomModel(idx);
+        });
+        btn.appendChild(rm);
+      }
+
+      btn.addEventListener('click', () => {
+        this.autoDemo = false;
+        this.stopVirtualHandShow();
+        $('btn-demo').classList.remove('active');
+        this.switchModel(idx, true);
+      });
+
+      this.elModelPillsContainer.appendChild(btn);
+    });
+  }
+
+  private async restorePersistedCustomModels(): Promise<void> {
+    try {
+      const records = await loadAllCustomModelRecords();
+      if (records.length === 0) return;
+      for (const rec of records) {
+        const def = hydrateCustomModel(rec);
+        this.models.push(def);
+        this.engine.addModel(def);
+      }
+      this.renderModelSwitcherPills();
+    } catch {
+      // ignore IndexedDB restoration errors gracefully
+    }
+  }
+
+  private async handleImportFiles(files: File[] | FileList): Promise<void> {
+    if (!files || files.length === 0) return;
+    this.autoDemo = false;
+    this.stopVirtualHandShow();
+    $('btn-demo').classList.remove('active');
+
+    this.elImportBtn.classList.add('loading');
+    const prevBtnText = this.elImportBtn.querySelector('span:last-child')!.textContent;
+    this.elImportBtn.querySelector('span:last-child')!.textContent = '解析中…';
+
+    try {
+      const res = await importModelFiles(files, (stage) => {
+        this.showToast(`⚙️ ${stage}`, 6.0);
+      });
+
+      const def = hydrateCustomModel(res.record);
+      const newIdx = this.engine.addModel(def);
+      this.models.push(def);
+      await saveCustomModelRecord(res.record);
+      this.renderModelSwitcherPills();
+
+      // Switch immediately with vortex morph!
+      this.switchModel(newIdx, true);
+      this.setMode('assembled', false);
+
+      if (res.hasManifest) {
+        this.showToast(
+          `✨ 已导入增强包「${def.name}」（${def.parts.length} 部件 · 含原理卡与运动配置）`,
+          4.2
+        );
+      } else if (res.record.isSingleShellFallback) {
+        this.showToast(
+          `✨ 已导入整体模型「${def.name}」（张手粒子扩散；深度拆件与原理卡可用仓库 skills/ 生成 .mechlab.zip）`,
+          5.2
+        );
+      } else if (res.usedShellSplit) {
+        this.showToast(
+          `✨ 已导入「${def.name}」并自动拆壳为 ${def.parts.length} 个独立部件，已本地保存`,
+          4.2
+        );
+      } else {
+        this.showToast(
+          `✨ 已导入「${def.name}」（${def.parts.length} 个独立部件），刷新不丢失`,
+          4.0
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导入模型失败';
+      this.showToast(`⚠️ 导入失败：${msg}`, 4.5);
+    } finally {
+      this.elImportBtn.classList.remove('loading');
+      this.elImportBtn.querySelector('span:last-child')!.textContent = prevBtnText || '导入模型';
+      this.elFileInput.value = '';
+    }
+  }
+
+  private async removeCustomModel(idx: number): Promise<void> {
+    const target = this.models[idx];
+    if (!target?.isCustom) return;
+
+    await deleteCustomModelRecord(target.id);
+    this.engine.removeModel(idx);
+    this.models.splice(idx, 1);
+
+    if (this.modelIndex >= this.models.length) {
+      this.modelIndex = Math.max(0, this.models.length - 1);
+    } else if (this.modelIndex > idx) {
+      this.modelIndex--;
+    }
+
+    this.engine.setModelIndex(this.modelIndex, true);
+    this.clearPartSelection();
+    this.renderModelSwitcherPills();
+    this.syncModelUI(true);
+    this.showToast(`已移除自定义模型「${target.name}」`);
+  }
+
+  private bindImportAndDragDrop(): void {
+    this.elImportBtn.addEventListener('click', () => {
+      this.elFileInput.click();
+    });
+
+    this.elFileInput.addEventListener('change', () => {
+      if (this.elFileInput.files && this.elFileInput.files.length > 0) {
+        void this.handleImportFiles(this.elFileInput.files);
+      }
+    });
+
+    window.addEventListener('dragenter', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      this.dragDepth++;
+      this.elDropOverlay.classList.remove('hidden');
+    });
+
+    window.addEventListener('dragover', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+
+    window.addEventListener('dragleave', (e) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      this.dragDepth = Math.max(0, this.dragDepth - 1);
+      if (this.dragDepth === 0) {
+        this.elDropOverlay.classList.add('hidden');
+      }
+    });
+
+    window.addEventListener('drop', (e) => {
+      if (!e.dataTransfer?.files || e.dataTransfer.files.length === 0) return;
+      e.preventDefault();
+      this.dragDepth = 0;
+      this.elDropOverlay.classList.add('hidden');
+      void this.handleImportFiles(e.dataTransfer.files);
+    });
   }
 
   private syncModeUI(): void {
@@ -411,16 +609,6 @@ class MechParticleApp {
   }
 
   private bindUIEvents(): void {
-    // Bottom model pills
-    document.querySelectorAll<HTMLButtonElement>('.model-pill').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.autoDemo = false;
-        this.stopVirtualHandShow();
-        $('btn-demo').classList.remove('active');
-        this.switchModel(Number(btn.dataset.model), true);
-      });
-    });
-
     // 2x2 Action chips
     $('chip-snap').addEventListener('click', () => {
       this.autoDemo = false;
@@ -729,9 +917,13 @@ class MechParticleApp {
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement) return;
       const key = e.key.toLowerCase();
-      if (key === '1') { this.stopVirtualHandShow(); this.switchModel(0, true); }
-      else if (key === '2') { this.stopVirtualHandShow(); this.switchModel(1, true); }
-      else if (key === '3') { this.stopVirtualHandShow(); this.switchModel(2, true); }
+      if (key >= '1' && key <= '9') {
+        const idx = Number(key) - 1;
+        if (idx < this.models.length) {
+          this.stopVirtualHandShow();
+          this.switchModel(idx, true);
+        }
+      }
       else if (key === 'f') { this.stopVirtualHandShow(); this.setMode('assembled'); }
       else if (key === 'o') { this.stopVirtualHandShow(); this.setMode('exploded'); }
       else if (key === 'b') { this.stopVirtualHandShow(); this.setMode('slow_explain'); }

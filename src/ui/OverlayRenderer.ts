@@ -155,13 +155,13 @@ export class OverlayRenderer {
       const group = layouts
         .filter((item) => item.side === side && item.visible)
         .sort((a, b) => a.labelY - b.labelY);
-      const minGap = 42;
+      const minGap = Math.max(26, Math.min(42, (this.height - 190) / Math.max(1, group.length)));
       for (let i = 1; i < group.length; i++) {
         if (group[i].labelY - group[i - 1].labelY < minGap) {
           group[i].labelY = group[i - 1].labelY + minGap;
         }
       }
-      const maxY = this.height - 96;
+      const maxY = this.height - 92;
       for (let i = group.length - 1; i >= 0; i--) {
         if (group[i].labelY > maxY) {
           group[i].labelY = maxY;

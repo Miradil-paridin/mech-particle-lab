@@ -3,6 +3,7 @@ node_modules/
 dist/
 
 # Temp files
+work/
 output/_soundtrack.wav
 output/preview_*.jpg
 *.log

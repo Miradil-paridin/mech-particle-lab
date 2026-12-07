@@ -34,9 +34,45 @@
   - 已将 WASM 与 `hand_landmarker.task` 全部预置在 `public/mediapipe/`，国内环境无需外网即可秒开。
   - **防慢速张手误触响指算法**：同时校验「拇指–中指预捏合 → 瞬时释放脉冲 → 中指向掌心内扣位移 → 其余手指未同步张开」，并在左侧面板提供 3 通道实时仪表与 8 项阈值滑块。
   - **反手翻转识别**：基于手掌刚体三角形（`0-5-17`）归一化二维叉积与左右手标签判断掌心/手背朝向。
+- **双路径自定义机械模型生态（v2.0 新增）**：
+  - **路径一 · 网页端直传（已有拆件模型 / CAD 装配体）**：点击底部「`+ 导入模型`」或直接拖拽文件进页面，支持 **10+ 种格式**（`GLB` / `glTF`+`.bin`+贴图 / `OBJ`+`.mtl` / `FBX` / `STL` / `PLY` / `DAE` / `3MF` / `3DS` / 机械 CAD **`STEP` & `STP` & `IGES`** / **`.mechlab.zip`**）。单文件多壳体自动在浏览器内做**拓扑连通分量拆壳**；真焊死单壳体则自动回退为粒子扩散。所有导入均在本地浏览器完成，并通过 **IndexedDB 持久化**（支持挂多个自定义模型，刷新不丢失）。
+  - **路径二 · 双 Agent Skill 流水线（只有整体模型时）**：仓库 `skills/` 目录内置两个遵循通用 `SKILL.md` 规范的 Agent 技能（兼容 Antigravity / Claude Code / Codex / Cursor），零云端 API Key、免装 Blender：
+    1. **`mechlab-part-splitter`**（智能拆件）：多级拆件（原生层级/STEP 实体 → 连通域拆壳 → 焊死壳体锐边/轴向切分），支持 `--merge` / `--cut` 二次微调，自动导出多部件 `model.glb` 与纯 Node 渲染的编号爆炸预览图 `parts-preview.png`；
+    2. **`mechlab-part-author`**（功能原理与运动配置）：Agent 看图预填 80% 机械原理、公式、课程标签与声明式运动（`static / spin / reciprocate / oscillate`），引导用户审改确认后校验并一键打包为可随处分享拖入的 **`.mechlab.zip`**。
 - **部件机械原理微卡片 & 录屏友好工具**：
   - 点击任意动态引线标注或进入反手讲解，右侧展示部件力学/运动学公式、工艺参数与关联机械专业核心课程。
   - 内置「真人 30s 抖音提词跟拍录屏器」、「30s 全息虚拟手势演播」与 WebAudio 合成机械交互音效。
+
+---
+
+## 自定义模型双路径指南
+
+### 路径一：已有拆件模型 / CAD 装配体 → 直接上传网页
+1. 打开网页（本地 `http://127.0.0.1:5173/` 或在线版 `https://zxy041013.github.io/mech-particle-lab/`）；
+2. 点击底部栏 **`+ 导入模型`** 或直接将文件拖进画布（带 `.bin`/`.mtl`/贴图时可一次全选拖入）；
+3. 支持格式：`GLB`、`glTF`、`OBJ`、`FBX`、`STL`、`PLY`、`DAE`、`3MF`、`3DS`、**`STEP` / `STP` / `IGES`** 以及 **`.mechlab.zip`**；
+4. 导入后自动采样 20 万发光粒子并存入本地 IndexedDB，刷新页面不丢失，点自定义标签上的 `×` 可随时移除。
+
+### 路径二：只有整体单网格模型 → 配合 2 个内置 Agent Skill 使用
+在任意支持 `SKILL.md` 的 AI Agent 中加载本仓库，或直接运行脚本：
+
+```bash
+# Step 1：拆件 Skill —— 把整体模型拆成独立部件并生成编号预览图 parts-preview.png
+node skills/mechlab-part-splitter/scripts/split_model.mjs <你的模型.stl|.obj|.glb|.step> \
+  --out ./work/my-part --mode auto --parts 6
+
+# （可选）按预览图编号合并碎块或沿轴向平面剖切
+node skills/mechlab-part-splitter/scripts/split_model.mjs <你的模型> \
+  --out ./work/my-part --merge 2+5 --cut 1:y:0.0
+
+# Step 2：功能填写 Skill —— 编辑完 mechlab.manifest.json（原理卡 + spin/reciprocate/oscillate 运动）后校验打包
+node skills/mechlab-part-author/scripts/pack_mechlab.mjs \
+  --model ./work/my-part/model.glb \
+  --manifest ./work/my-part/mechlab.manifest.json \
+  --out ./output/my-part.mechlab.zip
+```
+
+将生成的 `my-part.mechlab.zip` 直接拖入 MechLab 网页，即可获得**真实零件爆炸视图 + 专属机械原理微卡片 + 零件旋转/往复运动联动**！
 
 ---
 
@@ -85,29 +121,38 @@ npm run render:douyin
 
 ```text
 mech-particle-lab/
-├── index.html                           # 页面主结构与 HUD 容器
-├── public/mediapipe/                    # 本地离线 MediaPipe WASM 与手部关键点模型
-├── docs/                                # README 预览图
-├── output/mechlab-douyin-16x9.mp4       # 30 秒 1080p 演示成品视频
-├── scripts/render-douyin-mp4.mjs        # 自动化 Chrome + FFmpeg 1080p 视频渲染脚本
-├── .github/workflows/deploy.yml         # GitHub Pages 自动构建部署工作流
+├── index.html                             # 页面主结构、+ 导入模型入口与拖拽蒙层
+├── public/mediapipe/                      # 本地离线 MediaPipe WASM 与手部关键点模型
+├── public/occt/                           # 本地按需懒加载 OpenCASCADE (STEP/IGES) WASM
+├── skills/
+│   ├── mechlab-part-splitter/             # Skill 1：本地多级拆件技能 (SKILL.md + CLI + 预览图渲染)
+│   └── mechlab-part-author/               # Skill 2：机械原理与声明式运动编排 (SKILL.md + .mechlab.zip 打包)
+├── docs/                                  # README 预览图
+├── output/mechlab-douyin-16x9.mp4         # 30 秒 1080p 演示成品视频
+├── scripts/render-douyin-mp4.mjs          # 自动化 Chrome + FFmpeg 1080p 视频渲染脚本
+├── .github/workflows/deploy.yml           # GitHub Pages 自动构建部署工作流
 └── src/
-    ├── main.ts                          # 主循环、交互状态机与键鼠/手势调度
-    ├── styles.css                       # 暗黑磨砂玻璃 HUD 与提词条样式
-    ├── types.ts                         # 类型定义与默认防误触阈值
-    ├── math/mat4.ts                     # 4x4 矩阵与 3D->2D 投影工具
-    ├── engine/ParticleEngine.ts         # WebGL2 Transform Feedback 20 万粒子引擎
+    ├── main.ts                            # 主循环、自定义模型管理与键鼠/手势调度
+    ├── styles.css                         # 暗黑磨砂玻璃 HUD、拖拽蒙层与提词条样式
+    ├── types.ts                           # 类型定义与 32 槽位清单契约
+    ├── math/mat4.ts                       # 4x4 矩阵与 3D->2D 投影工具
+    ├── engine/ParticleEngine.ts           # WebGL2 Transform Feedback 20 万粒子引擎（32 部件动态挂载）
+    ├── importer/
+    │   ├── modelImporter.ts               # 10+ 格式浏览器本地解析器（含 STEP WASM 与 .mechlab.zip）
+    │   ├── meshSplitter.ts                # 拓扑连通分量拆壳、表面+锐边 20 万粒子采样器
+    │   └── storageDB.ts                   # IndexedDB 多模型本地持久化
     ├── models/
-    │   ├── primitives.ts                # CAD 粒子采样基元（齿轮/轴承/剖分箱体等）
-    │   ├── planetaryGearbox.ts          # 行星齿轮减速器（几何 + 运动学 + 原理数据）
-    │   ├── inline4Engine.ts             # 四缸往复式内燃机
-    │   └── robotArm6Axis.ts             # 六轴工业机械臂
+    │   ├── manifestSchema.ts              # .mechlab.zip 清单校验与声明式运动学求值器
+    │   ├── primitives.ts                  # CAD 粒子采样基元
+    │   ├── planetaryGearbox.ts            # 行星齿轮减速器
+    │   ├── inline4Engine.ts               # 四缸往复式内燃机
+    │   └── robotArm6Axis.ts               # 六轴工业机械臂
     ├── vision/
-    │   ├── GestureEngine.ts             # MediaPipe 21 关键点与防误触手势状态机
-    │   └── VirtualHandChoreographer.ts  # 30 秒全息虚拟手部运动学编排器
-    ├── ui/OverlayRenderer.ts            # 2D 发光骨架、响指冲击波与防重叠引线标注
+    │   ├── GestureEngine.ts               # MediaPipe 21 关键点与防误触手势状态机
+    │   └── VirtualHandChoreographer.ts    # 30 秒全息虚拟手部运动学编排器
+    ├── ui/OverlayRenderer.ts              # 2D 发光骨架、响指冲击波与防重叠引线标注
     ├── recorder/DouyinDirectorRecorder.ts # 网页内置 30s 真人提词跟拍录屏器
-    └── audio/SoundFX.ts                 # WebAudio 合成机械交互音效
+    └── audio/SoundFX.ts                   # WebAudio 合成机械交互音效
 ```
 
 ---
