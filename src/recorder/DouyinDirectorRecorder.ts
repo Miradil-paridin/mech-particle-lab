@@ -1,3 +1,4 @@
+/** Copyright (c) 2026 zxy041013 (https://github.com/zxy041013/mech-particle-lab) | SPDX-License-Identifier: AGPL-3.0-or-later */
 import { DOUYIN_DURATION_SEC, DOUYIN_STORYBOARD, StoryboardCue } from '../vision/VirtualHandChoreographer';
 
 export interface RecorderHooks {
