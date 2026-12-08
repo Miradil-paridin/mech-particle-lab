@@ -82,7 +82,9 @@ export class OverlayRenderer {
       return btn;
     });
   }
-
+  private drawWatermark(ctx: CanvasRenderingContext2D): void {
+      ctx.save(); ctx.font = '500 12px system-ui, sans-serif'; ctx.fillStyle = 'rgba(226, 232, 240, 0.38)'; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillText('MechLab | GitHub @zxy041013', Math.max(0, this.width - 16), Math.max(0, this.height - 12)); ctx.restore(); }
+  
   public render(opts: {
     parts: MechanicalPartMeta[];
     partMatrices: Float32Array;
@@ -110,7 +112,9 @@ export class OverlayRenderer {
     }
     if (opts.handPointer) {
       this.drawHandPointerReticle(ctx, opts.handPointer);
-    }
+    }   
+    this.drawWatermark(ctx);
+    
 
     // 2. Render projected engineering callout leader lines & position clickable pills
     const labelAlpha = opts.showLabels ? Math.min(1, 0.55 + opts.explode * 0.45) : 0;
