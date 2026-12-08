@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "id": "flanged-shaft-gear-assembly",
+  "name": "法兰输出轴齿轮组件（三视图参数化范例）",
+  "category": "机械设计 · 轴系减速传动",
+  "pipeline": "阶梯输出轴 → 平键联接 → 直齿圆柱齿轮 → 6207深沟球轴承 → 透盖法兰端盖",
+  "unit": "mm",
+  "defaultYaw": -0.58,
+  "defaultPitch": 0.30,
+  "defaultZoom": 5.8,
+  "parts": [
+    {
+      "meshName": "Stepped_Output_Shaft",
+      "name": "阶梯输出轴 (45钢)",
+      "enName": "Stepped Output Shaft",
+      "shortTag": "阶梯输出轴",
+      "accentColor": "#58d5ff",
+      "explodeOffset": [0, 0, -0.95],
+      "principle": "采用多级阶梯轴肩实现齿轮与轴承的轴向精准定位，同时按弯扭合成强度分配各段轴径，兼顾装拆工艺性与疲劳强度。",
+      "formula": "τ_T = T / W_T = 16T / (π d³) ≤ [τ_T]",
+      "specs": [
+        { "label": "材料/热处理", "value": "45 钢调质 220~250 HBS" },
+        { "label": "齿轮段轴径", "value": "Φ38 k6 × 48 mm" },
+        { "label": "轴承段轴径", "value": "Φ35 k6 × 26 mm" }
+      ],
+      "courses": ["机械设计", "材料力学", "互换性与测量技术"],
+      "motion": { "type": "spin", "axis": "z", "speed": 1.35, "direction": 1 },
+      "primitives": [
+        { "kind": "cylinder", "diameter": 28, "length": 34, "chamfer": 2, "axis": "z", "position": [0, 0, -58] },
+        { "kind": "cone", "bottomDiameter": 28, "topDiameter": 38, "length": 6, "axis": "z", "position": [0, 0, -38] },
+        { "kind": "cylinder", "diameter": 38, "length": 48, "chamfer": 1.2, "axis": "z", "position": [0, 0, -11] },
+        { "kind": "cylinder", "diameter": 48, "length": 12, "chamfer": 1.5, "axis": "z", "position": [0, 0, 19] },
+        { "kind": "cylinder", "diameter": 35, "length": 42, "chamfer": 1.5, "axis": "z", "position": [0, 0, 46] },
+        { "kind": "box", "width": 10, "height": 6, "depth": 36, "position": [0, 20, -11] }
+      ]
+    },
+    {
+      "meshName": "Spur_Gear_Z24_M3",
+      "name": "直齿圆柱齿轮 (m=3, Z=24)",
+      "enName": "Involute Spur Gear",
+      "shortTag": "直齿齿轮",
+      "accentColor": "#ff9f43",
+      "explodeOffset": [0, 0.72, -0.25],
+      "principle": "标准渐开线直齿圆柱齿轮通过普通平键与阶梯轴周向固定，将啮合切向力平稳转化为输出轴扭矩，轮毂加厚提高键槽抗挤压能力。",
+      "formula": "d = m·z = 72 mm · F_t = 2T / d",
+      "specs": [
+        { "label": "模数/齿数", "value": "m = 3 mm · Z = 24" },
+        { "label": "齿宽/材料", "value": "b = 28 mm · 40Cr 调质" },
+        { "label": "内孔配合", "value": "Φ38 H7/k6" }
+      ],
+      "courses": ["机械原理", "机械设计", "机械制图"],
+      "motion": { "type": "spin", "axis": "z", "speed": 1.35, "direction": 1 },
+      "primitives": [
+        {
+          "kind": "spur_gear",
+          "teeth": 24,
+          "module": 3.0,
+          "faceWidth": 28,
+          "boreDiameter": 38,
+          "hubDiameter": 54,
+          "hubLength": 36,
+          "axis": "z",
+          "position": [0, 0, -11]
+        }
+      ]
+    },
+    {
+      "meshName": "Deep_Groove_Bearing_6207",
+      "name": "深沟球轴承 (6207)",
+      "enName": "Deep Groove Ball Bearing 6207",
+      "shortTag": "6207 球轴承",
+      "accentColor": "#47f0c8",
+      "explodeOffset": [0, -0.58, 0.45],
+      "principle": "承受轴系主要径向载荷与双向辅助轴向载荷，滚动体将滑动摩擦转为滚动摩擦，显著降低传动温升与功耗。",
+      "formula": "L_10h = (10⁶ / 60n) · (C / P)³",
+      "specs": [
+        { "label": "标准代号", "value": "GB/T 276 6207" },
+        { "label": "外形尺寸", "value": "Φ35 × Φ72 × 17 mm" },
+        { "label": "滚动体", "value": "10 颗 GCr15 轴承钢球" }
+      ],
+      "courses": ["机械设计", "摩擦学基础"],
+      "motion": { "type": "spin", "axis": "z", "speed": 0.68, "direction": 1 },
+      "primitives": [
+        {
+          "kind": "bearing",
+          "outerDiameter": 72,
+          "innerDiameter": 35,
+          "width": 17,
+          "ballCount": 10,
+          "axis": "z",
+          "position": [0, 0, 36]
+        }
+      ]
+    },
+    {
+      "meshName": "Flanged_Bearing_EndCap",
+      "name": "透盖法兰端盖 (HT200)",
+      "enName": "Flanged Bearing End Cap",
+      "shortTag": "透盖法兰",
+      "accentColor": "#c084fc",
+      "explodeOffset": [0, 0, 1.12],
+      "principle": "通过 6 颗 M8 均布螺栓紧固于减速器箱体端面，定位轴承外圈并内置油封环槽，防尘防漏油。",
+      "formula": "F_pre = (0.6~0.7) · σ_s · A_s",
+      "specs": [
+        { "label": "法兰外径/厚", "value": "Φ114 × 14 mm" },
+        { "label": "螺栓分布圆", "value": "6×Φ9 均布 · PCD Φ92" },
+        { "label": "铸件材料", "value": "灰铸铁 HT200" }
+      ],
+      "courses": ["机械制图", "机械设计", "机械制造技术基础"],
+      "motion": { "type": "static" },
+      "primitives": [
+        {
+          "kind": "hollow_cylinder",
+          "outerDiameter": 114,
+          "innerDiameter": 42,
+          "length": 14,
+          "axis": "z",
+          "position": [0, 0, 56],
+          "boltCircle": { "count": 6, "pcd": 92, "holeDiameter": 9, "addBolts": true }
+        },
+        {
+          "kind": "hollow_cylinder",
+          "outerDiameter": 72,
+          "innerDiameter": 42,
+          "length": 12,
+          "axis": "z",
+          "position": [0, 0, 46]
+        },
+        {
+          "kind": "torus",
+          "meanDiameter": 41,
+          "wireDiameter": 3.5,
+          "axis": "z",
+          "position": [0, 0, 62]
+        }
+      ]
+    }
+  ]
+}

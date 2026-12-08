@@ -131,15 +131,18 @@ export class OverlayRenderer {
     
 
     // 2. Render projected engineering callout leader lines & position clickable pills
+    // Keep #callout-layer itself pointer-events: none so direct 3D canvas click/drag never gets occluded!
+    this.calloutLayer.style.pointerEvents = 'none';
     const labelAlpha = opts.showLabels ? Math.min(1, 0.55 + opts.explode * 0.45) : 0;
     if (!opts.showLabels) {
       this.calloutLayer.style.opacity = '0';
-      this.calloutLayer.style.pointerEvents = 'none';
+      for (const el of this.calloutEls) {
+        el.style.display = 'none';
+      }
       return;
     }
 
     this.calloutLayer.style.opacity = String(labelAlpha);
-    this.calloutLayer.style.pointerEvents = 'auto';
 
     const leftCardEdge = opts.cleanMode ? 24 : 326;
     const rightCardEdge = opts.hasPrincipleCard && !opts.cleanMode ? this.width - 348 : this.width - 28;

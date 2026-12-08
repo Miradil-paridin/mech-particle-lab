@@ -82,6 +82,56 @@
           </div>
         </div>
 
+        <button class="icon-btn" id="btn-slice" title="X/Y/Z 实时全息 CT 动态剖切 (快捷键 X)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12h18" />
+            <path d="M7 6l5-3 5 3" />
+            <path d="M7 18l5 3 5-3" />
+          </svg>
+          <span class="btn-label" id="slice-btn-label">CT 剖切</span>
+        </button>
+
+        <div class="recorder-menu-wrap">
+          <button class="icon-btn" id="btn-export-menu" title="一键导出答辩透明底 PNG 与 BOM 零件原理表">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span class="btn-label">导出素材</span>
+          </button>
+          <div class="recorder-popover hidden" id="export-popover">
+            <button class="popover-item" id="btn-export-png-clean">
+              <span class="pop-icon">🖼️</span>
+              <span class="pop-body">
+                <strong>透明底高清 PNG（纯粒子模型）</strong>
+                <small>无背景直接拖入答辩 PPT 或论文插图</small>
+              </span>
+            </button>
+            <button class="popover-item" id="btn-export-png-labeled">
+              <span class="pop-icon">🏷️</span>
+              <span class="pop-body">
+                <strong>透明底 PNG（含引线与刻度环）</strong>
+                <small>保留结构零件标签、引线与全息底盘</small>
+              </span>
+            </button>
+            <button class="popover-item" id="btn-export-bom-md">
+              <span class="pop-icon">📋</span>
+              <span class="pop-body">
+                <strong>BOM 零件原理表（Markdown）</strong>
+                <small>含中英名称、公式、规格与关联课程</small>
+              </span>
+            </button>
+            <button class="popover-item" id="btn-export-bom-csv">
+              <span class="pop-icon">📊</span>
+              <span class="pop-body">
+                <strong>BOM 零件明细表（Excel / WPS）</strong>
+                <small>UTF-8 编码 CSV，WPS 与 Excel 零乱码</small>
+              </span>
+            </button>
+          </div>
+        </div>
+
         <button class="icon-btn icon-only" id="btn-demo" title="自动演播脚本 (快捷键 Space)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="6 4 20 12 6 20 6 4" />
@@ -310,6 +360,24 @@
           <button class="tiny-btn" id="btn-next-part">下一部件 →</button>
         </div>
       </aside>
+
+      <!-- Floating Real-Time Holographic CT Slice Control Strip -->
+      <div id="slice-bar" class="slice-bar glass-panel hidden" role="region" aria-label="CT 实时剖切控制">
+        <span class="slice-badge">CT 剖切</span>
+        <div class="slice-axis-group" role="group" aria-label="剖切轴选择">
+          <button type="button" class="slice-axis-btn active" data-axis="none">关</button>
+          <button type="button" class="slice-axis-btn" data-axis="x">X 轴</button>
+          <button type="button" class="slice-axis-btn" data-axis="y">Y 轴</button>
+          <button type="button" class="slice-axis-btn" data-axis="z">Z 轴</button>
+        </div>
+        <div class="slice-slider-wrap">
+          <input type="range" id="slice-offset-slider" min="-1.85" max="1.85" step="0.01" value="0" aria-label="剖切面位置" />
+          <span class="slice-offset-num" id="slice-offset-val">0.00</span>
+        </div>
+        <button type="button" class="slice-tool-btn" id="btn-slice-invert" title="反转保留侧">反向</button>
+        <button type="button" class="slice-tool-btn" id="btn-slice-scan" title="自动往复 CT 扫描">自动扫描</button>
+        <button type="button" class="slice-close-btn" id="btn-slice-close" title="关闭剖切面板并复位 (快捷键 X)">×</button>
+      </div>
 
       <!-- Bottom-Center Model Switcher (Built-in + Persisted Custom Models + Import Button) -->
       <nav id="model-switcher" class="glass-fade" aria-label="机械模型切换">

@@ -22,6 +22,11 @@ import {
   saveCustomModelRecord,
 } from './importer/storageDB';
 import {
+  exportBomCSV,
+  exportBomMarkdown,
+  exportTransparentPNG,
+} from './export/DefenseExporter';
+import {
   DEFAULT_GESTURE_CONFIG,
   GestureConfig,
   GestureFrameResult,
@@ -71,6 +76,13 @@ class MechParticleApp {
   private cleanMode = false;
   private autoDemo = false;
   private autoDemoElapsed = 0;
+
+  // Real-time holographic CT clipping plane state
+  private clipAxis: 'none' | 'x' | 'y' | 'z' = 'none';
+  private clipOffset = 0;
+  private clipInvert = false;
+  private clipAutoScan = false;
+  private clipScanPhase = 0;
 
   // Part spotlight, in-place single-part rotation & principle card state
   private selectedPartId: number | null = null;
@@ -719,18 +731,170 @@ class MechParticleApp {
     // Recorder popover menu
     const recMenuBtn = $('btn-record-menu');
     const recPopover = $('recorder-popover');
+    const exportMenuBtn = $('btn-export-menu');
+    const exportPopover = $('export-popover');
+
     recMenuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      exportPopover.classList.add('hidden');
       if (this.recorder.isRecording) {
         this.recorder.stop();
         return;
       }
       recPopover.classList.toggle('hidden');
     });
+
+    exportMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      recPopover.classList.add('hidden');
+      exportPopover.classList.toggle('hidden');
+    });
+
     window.addEventListener('click', () => {
       recPopover.classList.add('hidden');
+      exportPopover.classList.add('hidden');
     });
     recPopover.addEventListener('click', (e) => e.stopPropagation());
+    exportPopover.addEventListener('click', (e) => e.stopPropagation());
+
+    // Defense Asset Exporter actions
+    $('btn-export-png-clean').addEventListener('click', async () => {
+      exportPopover.classList.add('hidden');
+      try {
+        const file = await exportTransparentPNG({
+          glCanvas: this.glCanvas,
+          overlayCanvas: this.overlayCanvas,
+          calloutLayer: this.calloutLayer,
+          renderWebGLSync: (includeReticle) => this.engine.renderExportFrame(includeReticle),
+          model: this.currentModel,
+          includeAnnotations: false,
+        });
+        this.sound.playClick();
+        this.showToast(`🖼️ 已导出透明底纯模型 PNG：${file}`, 3.0);
+      } catch (err) {
+        this.showToast(`⚠️ 导出失败：${err instanceof Error ? err.message : '未知错误'}`, 3.2);
+      }
+    });
+
+    $('btn-export-png-labeled').addEventListener('click', async () => {
+      exportPopover.classList.add('hidden');
+      try {
+        const file = await exportTransparentPNG({
+          glCanvas: this.glCanvas,
+          overlayCanvas: this.overlayCanvas,
+          calloutLayer: this.calloutLayer,
+          renderWebGLSync: (includeReticle) => this.engine.renderExportFrame(includeReticle),
+          model: this.currentModel,
+          includeAnnotations: true,
+        });
+        this.sound.playClick();
+        this.showToast(`🏷️ 已导出透明底标注图 PNG：${file}`, 3.0);
+      } catch (err) {
+        this.showToast(`⚠️ 导出失败：${err instanceof Error ? err.message : '未知错误'}`, 3.2);
+      }
+    });
+
+    $('btn-export-bom-md').addEventListener('click', () => {
+      exportPopover.classList.add('hidden');
+      const file = exportBomMarkdown(this.currentModel);
+      this.sound.playClick();
+      this.showToast(`📋 已导出 BOM 原理表（Markdown）：${file}`, 3.0);
+    });
+
+    $('btn-export-bom-csv').addEventListener('click', () => {
+      exportPopover.classList.add('hidden');
+      const file = exportBomCSV(this.currentModel);
+      this.sound.playClick();
+      this.showToast(`📊 已导出 BOM 明细表（WPS/Excel CSV）：${file}`, 3.0);
+    });
+
+    // Real-time CT Clipping Plane HUD controls
+    const sliceBar = $('slice-bar');
+    const sliceSlider = $('slice-offset-slider') as HTMLInputElement;
+    const syncSliceUI = () => {
+      const active = this.clipAxis !== 'none';
+      $('btn-slice').classList.toggle('slice-live', active);
+      $('slice-btn-label').textContent = active
+        ? `CT ${this.clipAxis.toUpperCase()} 剖切`
+        : 'CT 剖切';
+      sliceBar.querySelectorAll<HTMLButtonElement>('.slice-axis-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.axis === this.clipAxis);
+      });
+      sliceSlider.value = this.clipOffset.toFixed(2);
+      $('slice-offset-val').textContent = this.clipOffset.toFixed(2);
+      $('btn-slice-invert').classList.toggle('active', this.clipInvert);
+      $('btn-slice-scan').classList.toggle('active', this.clipAutoScan);
+    };
+
+    const toggleSlicePanel = () => {
+      const opening = sliceBar.classList.contains('hidden');
+      if (opening) {
+        sliceBar.classList.remove('hidden');
+        if (this.clipAxis === 'none') {
+          this.clipAxis = 'x';
+          this.clipOffset = 0;
+          this.clipInvert = false;
+          this.clipAutoScan = false;
+        }
+        syncSliceUI();
+        this.sound.playClick();
+        this.showToast(`🔪 全息 CT 剖切已开启（${this.clipAxis.toUpperCase()} 轴）· 可直接点击内部零件`, 2.8);
+      } else {
+        sliceBar.classList.add('hidden');
+        this.clipAxis = 'none';
+        this.clipAutoScan = false;
+        syncSliceUI();
+        this.sound.playClick();
+        this.showToast('已关闭 CT 剖切面');
+      }
+    };
+
+    $('btn-slice').addEventListener('click', toggleSlicePanel);
+    $('btn-slice-close').addEventListener('click', () => {
+      sliceBar.classList.add('hidden');
+      this.clipAxis = 'none';
+      this.clipAutoScan = false;
+      syncSliceUI();
+      this.sound.playClick();
+    });
+
+    sliceBar.querySelectorAll<HTMLButtonElement>('.slice-axis-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const axis = (btn.dataset.axis || 'none') as 'none' | 'x' | 'y' | 'z';
+        this.clipAxis = axis;
+        if (axis === 'none') {
+          this.clipAutoScan = false;
+        }
+        syncSliceUI();
+        this.sound.playClick();
+      });
+    });
+
+    sliceSlider.addEventListener('input', () => {
+      this.clipAutoScan = false;
+      this.clipOffset = Number(sliceSlider.value);
+      if (this.clipAxis === 'none') {
+        this.clipAxis = 'x';
+      }
+      syncSliceUI();
+    });
+
+    $('btn-slice-invert').addEventListener('click', () => {
+      this.clipInvert = !this.clipInvert;
+      if (this.clipAxis === 'none') this.clipAxis = 'x';
+      syncSliceUI();
+      this.sound.playClick();
+    });
+
+    $('btn-slice-scan').addEventListener('click', () => {
+      if (this.clipAxis === 'none') this.clipAxis = 'x';
+      this.clipAutoScan = !this.clipAutoScan;
+      if (this.clipAutoScan) {
+        this.clipScanPhase = Math.asin(Math.max(-1, Math.min(1, this.clipOffset / 1.45)));
+      }
+      syncSliceUI();
+      this.sound.playClick();
+    });
 
     $('btn-start-real-rec').addEventListener('click', async () => {
       recPopover.classList.add('hidden');
@@ -1106,6 +1270,7 @@ class MechParticleApp {
         this.switchModel(this.modelIndex + 1, true, '🫰 响指触发 · 切换下一个机械机构');
       }
       else if (key === 'c') void this.toggleCamera();
+      else if (key === 'x') $('btn-slice').click();
       else if (key === 'l') $('btn-labels').click();
       else if (key === 'm') $('btn-sound').click();
       else if (key === 'h') $('btn-clean').click();
@@ -1428,6 +1593,26 @@ class MechParticleApp {
         ? this.currentModel.parts.find((p) => p.id === this.selectedPartId)
         : null;
 
+    // Optional smooth sinusoidal CT cross-section auto-scan sweep
+    if (this.clipAxis !== 'none' && this.clipAutoScan) {
+      this.clipScanPhase += dt * 1.15;
+      this.clipOffset = Math.sin(this.clipScanPhase) * 1.45;
+      const sliderEl = document.getElementById('slice-offset-slider') as HTMLInputElement | null;
+      const valEl = document.getElementById('slice-offset-val');
+      if (sliderEl) sliderEl.value = this.clipOffset.toFixed(2);
+      if (valEl) valEl.textContent = this.clipOffset.toFixed(2);
+    }
+
+    let clipPlane: [number, number, number, number] | null = null;
+    if (this.clipAxis !== 'none') {
+      const sign = this.clipInvert ? -1 : 1;
+      const nx = this.clipAxis === 'x' ? sign : 0;
+      const ny = this.clipAxis === 'y' ? sign : 0;
+      const nz = this.clipAxis === 'z' ? sign : 0;
+      // Plane equation: dot(pos, n) - w > 0 gets clipped; keep plane position consistent when inverted
+      clipPlane = [nx, ny, nz, this.clipOffset * sign];
+    }
+
     this.engine.stepAndRender({
       model: this.currentModel,
       dt,
@@ -1440,6 +1625,7 @@ class MechParticleApp {
       centerOffsetX,
       handWorld,
       handStrength,
+      clipPlane,
       partInspect: selectedPartObj
         ? {
             matrixIndices: selectedPartObj.matrixIndices,

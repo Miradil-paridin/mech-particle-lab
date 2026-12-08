@@ -115,11 +115,25 @@ uniform float u_dpr;
 uniform float u_sizeScale;
 uniform float u_highlightMask[${MAX_PART_MATRICES}];
 uniform float u_time;
+uniform vec4 u_clipPlane;
 
 out vec3 v_color;
 out float v_alpha;
 
 void main() {
+  float clipRim = 0.0;
+  if (dot(u_clipPlane.xyz, u_clipPlane.xyz) > 0.5) {
+    float sd = dot(a_pos, u_clipPlane.xyz) - u_clipPlane.w;
+    if (sd > 0.0) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      gl_PointSize = 0.0;
+      v_color = vec3(0.0);
+      v_alpha = 0.0;
+      return;
+    }
+    clipRim = smoothstep(0.095, 0.0, abs(sd));
+  }
+
   int idx = clamp(int(a_partMeta.x + 0.5), 0, ${MAX_PART_MATRICES - 1});
   float hl = u_highlightMask[idx];
 
@@ -131,11 +145,13 @@ void main() {
   float twinkle = 0.90 + 0.10 * sin(u_time * 3.1 + a_sizeSeed.y * 40.0);
 
   float basePt = (10.6 / depth) * a_sizeSeed.x * u_sizeScale * u_dpr;
-  gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.18 : 1.0), 1.15 * u_dpr, 11.0 * u_dpr);
+  float rimScale = 1.0 + clipRim * 0.65;
+  gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.18 : 1.0) * rimScale, 1.15 * u_dpr, 13.5 * u_dpr);
 
   float depthFade = clamp(1.26 - (depth - 3.5) * 0.068, 0.56, 1.24);
-  v_color = a_color * (1.02 + speedGlow) * twinkle * (hl > 1.1 ? 1.28 : 1.0);
-  v_alpha = clamp(0.48 * depthFade * hl + speedGlow * 0.24, 0.14, 0.96);
+  vec3 baseCol = a_color * (1.02 + speedGlow) * twinkle * (hl > 1.1 ? 1.28 : 1.0);
+  v_color = mix(baseCol, vec3(1.0, 0.86, 0.36) * 1.32, clipRim * 0.90);
+  v_alpha = clamp(0.48 * depthFade * hl + speedGlow * 0.24 + clipRim * 0.45, 0.14, 0.98);
 }
 `;
 
@@ -175,10 +191,11 @@ void main() {
 
 const RETICLE_FS = `#version 300 es
 precision highp float;
+uniform vec3 u_color;
 in float v_alpha;
 out vec4 fragColor;
 void main() {
-  fragColor = vec4(0.38, 0.78, 1.0, v_alpha);
+  fragColor = vec4(u_color, v_alpha);
 }
 `;
 
@@ -214,6 +231,11 @@ export class ParticleEngine {
 
   private reticleVAO!: WebGLVertexArrayObject;
   private reticleVertexCount = 0;
+  private sliceFrameVAO!: WebGLVertexArrayObject;
+  private sliceFrameVBO!: WebGLBuffer;
+  private readonly sliceFrameData = new Float32Array(28 * 4); // 14 line segments (28 verts * 4 floats)
+  private lastClipPlane: [number, number, number, number] | null = null;
+  private lastWallTime = 0;
 
   private pingPong = 0;
   private currentModelIdx = 0;
@@ -234,8 +256,10 @@ export class ParticleEngine {
   private uRenderSizeScale!: WebGLUniformLocation | null;
   private uRenderHighlight!: WebGLUniformLocation | null;
   private uRenderTime!: WebGLUniformLocation | null;
+  private uRenderClipPlane!: WebGLUniformLocation | null;
 
   private uReticleMvp!: WebGLUniformLocation | null;
+  private uReticleColor!: WebGLUniformLocation | null;
 
   // Camera & matrices (32 independent part slots!)
   public readonly projMat = createMat4();
@@ -339,8 +363,10 @@ export class ParticleEngine {
     this.uRenderSizeScale = gl.getUniformLocation(this.renderProgram, 'u_sizeScale');
     this.uRenderHighlight = gl.getUniformLocation(this.renderProgram, 'u_highlightMask[0]');
     this.uRenderTime = gl.getUniformLocation(this.renderProgram, 'u_time');
+    this.uRenderClipPlane = gl.getUniformLocation(this.renderProgram, 'u_clipPlane');
 
     this.uReticleMvp = gl.getUniformLocation(this.reticleProgram, 'u_mvp');
+    this.uReticleColor = gl.getUniformLocation(this.reticleProgram, 'u_color');
   }
 
   private initDynamicBuffers(): [WebGLBuffer, WebGLBuffer] {
@@ -588,6 +614,106 @@ export class ParticleEngine {
     gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    // Dynamic 3D holographic CT slice-plane wireframe frame
+    this.sliceFrameVAO = gl.createVertexArray()!;
+    this.sliceFrameVBO = gl.createBuffer()!;
+    gl.bindVertexArray(this.sliceFrameVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sliceFrameVBO);
+    gl.bufferData(gl.ARRAY_BUFFER, this.sliceFrameData.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 12);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  private drawSliceFrame(clipPlane: [number, number, number, number]): void {
+    const [nx, ny, nz, w] = clipPlane;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 0.5) return;
+    const unx = nx / len;
+    const uny = ny / len;
+    const unz = nz / len;
+
+    // Build orthonormal basis (u, v) spanning the clip plane at center = n * w
+    let ux = 0, uy = 1, uz = 0;
+    if (Math.abs(uny) > 0.9) {
+      ux = 1; uy = 0; uz = 0;
+    }
+    // v = normalize(n x u)
+    let vx = uny * uz - unz * uy;
+    let vy = unz * ux - unx * uz;
+    let vz = unx * uy - uny * ux;
+    const vLen = Math.hypot(vx, vy, vz) || 1;
+    vx /= vLen; vy /= vLen; vz /= vLen;
+    // u = v x n
+    ux = vy * unz - vz * uny;
+    uy = vz * unx - vx * unz;
+    uz = vx * uny - vy * unx;
+
+    const cx = unx * w;
+    const cy = uny * w;
+    const cz = unz * w;
+    const half = 2.05;
+    const tick = 0.28;
+
+    const pt = (su: number, sv: number): [number, number, number] => [
+      cx + ux * su + vx * sv,
+      cy + uy * su + vy * sv,
+      cz + uz * su + vz * sv,
+    ];
+
+    let ptr = 0;
+    const seg = (a: [number, number, number], b: [number, number, number], alpha: number) => {
+      this.sliceFrameData[ptr++] = a[0];
+      this.sliceFrameData[ptr++] = a[1];
+      this.sliceFrameData[ptr++] = a[2];
+      this.sliceFrameData[ptr++] = alpha;
+      this.sliceFrameData[ptr++] = b[0];
+      this.sliceFrameData[ptr++] = b[1];
+      this.sliceFrameData[ptr++] = b[2];
+      this.sliceFrameData[ptr++] = alpha;
+    };
+
+    const c0 = pt(-half, -half);
+    const c1 = pt(half, -half);
+    const c2 = pt(half, half);
+    const c3 = pt(-half, half);
+
+    // Subtle outer perimeter
+    seg(c0, c1, 0.28);
+    seg(c1, c2, 0.28);
+    seg(c2, c3, 0.28);
+    seg(c3, c0, 0.28);
+
+    // Bright laser-gold corner L-brackets
+    seg(c0, pt(-half + tick, -half), 0.72);
+    seg(c0, pt(-half, -half + tick), 0.72);
+    seg(c1, pt(half - tick, -half), 0.72);
+    seg(c1, pt(half, -half + tick), 0.72);
+    seg(c2, pt(half - tick, half), 0.72);
+    seg(c2, pt(half, half - tick), 0.72);
+    seg(c3, pt(-half + tick, half), 0.72);
+    seg(c3, pt(-half, half - tick), 0.72);
+
+    // Faint crosshair axes inside the slice plane
+    seg(pt(-half, 0), pt(half, 0), 0.13);
+    seg(pt(0, -half), pt(0, half), 0.13);
+
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sliceFrameVBO);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.sliceFrameData);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.reticleProgram);
+    gl.uniformMatrix4fv(this.uReticleMvp, false, this.mvpMat);
+    gl.uniform3f(this.uReticleColor, 1.0, 0.80, 0.30);
+    gl.bindVertexArray(this.sliceFrameVAO);
+    gl.drawArrays(gl.LINES, 0, 28);
+    gl.bindVertexArray(null);
   }
 
   public setModelIndex(idx: number, triggerVortex = true): void {
@@ -656,6 +782,11 @@ export class ParticleEngine {
       const wy = ty + samples[o + 4] * explode;
       const wz = tz + samples[o + 5] * explode;
 
+      if (this.lastClipPlane) {
+        const [nx, ny, nz, w] = this.lastClipPlane;
+        if (nx * wx + ny * wy + nz * wz - w > 0.0) continue;
+      }
+
       const proj = projectToScreen(this.mvpMat, wx, wy, wz, this.width, this.height);
       if (!proj.visible) continue;
 
@@ -699,6 +830,7 @@ export class ParticleEngine {
     handWorld: [number, number, number];
     handStrength: number;
     partInspect?: { matrixIndices: number[]; yaw: number; pitch: number } | null;
+    clipPlane?: [number, number, number, number] | null;
   }): void {
     const gl = this.gl;
     const dt = Math.min(0.033, Math.max(0.001, opts.dt));
@@ -788,18 +920,39 @@ export class ParticleEngine {
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
     gl.bindVertexArray(null);
 
+    this.lastClipPlane = opts.clipPlane ?? null;
+    this.lastWallTime = opts.wallTime;
+    this.renderCurrentParticles(writeIdx, true, this.lastClipPlane);
+    this.pingPong = writeIdx;
+  }
+
+  private renderCurrentParticles(
+    bufferIdx: number,
+    includeReticle: boolean,
+    clipPlane: [number, number, number, number] | null
+  ): void {
+    const gl = this.gl;
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
 
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.useProgram(this.reticleProgram);
-    gl.uniformMatrix4fv(this.uReticleMvp, false, this.mvpMat);
-    gl.bindVertexArray(this.reticleVAO);
-    gl.drawArrays(gl.LINES, 0, this.reticleVertexCount);
+    if (includeReticle) {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(this.reticleProgram);
+      gl.uniformMatrix4fv(this.uReticleMvp, false, this.mvpMat);
+      gl.uniform3f(this.uReticleColor, 0.38, 0.78, 1.0);
+      gl.bindVertexArray(this.reticleVAO);
+      gl.drawArrays(gl.LINES, 0, this.reticleVertexCount);
+      gl.bindVertexArray(null);
+    }
 
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    if (clipPlane) {
+      this.drawSliceFrame(clipPlane);
+    }
+
+    // Separate alpha blend ensures transparent-background PNG exports retain crisp glowing alpha!
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.renderProgram);
     gl.uniformMatrix4fv(this.uRenderMvp, false, this.mvpMat);
     gl.uniformMatrix4fv(this.uRenderView, false, this.viewMat);
@@ -807,12 +960,24 @@ export class ParticleEngine {
     const densityComp = Math.sqrt(MAX_PARTICLES / Math.max(40000, this.activeParticleCount));
     gl.uniform1f(this.uRenderSizeScale, densityComp);
     gl.uniform1fv(this.uRenderHighlight, this.highlightMask);
-    gl.uniform1f(this.uRenderTime, opts.wallTime);
+    gl.uniform1f(this.uRenderTime, this.lastWallTime);
+    if (clipPlane) {
+      gl.uniform4f(this.uRenderClipPlane, clipPlane[0], clipPlane[1], clipPlane[2], clipPlane[3]);
+    } else {
+      gl.uniform4f(this.uRenderClipPlane, 0, 0, 0, 0);
+    }
 
-    gl.bindVertexArray(this.renderVAOs[this.currentModelIdx][writeIdx]);
+    gl.bindVertexArray(this.renderVAOs[this.currentModelIdx][bufferIdx]);
     gl.drawArrays(gl.POINTS, 0, this.activeParticleCount);
     gl.bindVertexArray(null);
+  }
 
-    this.pingPong = writeIdx;
+  /**
+   * Synchronously re-render the current particle state into the drawing buffer right before
+   * calling canvas.toDataURL('image/png') so transparent PNG export works even when preserveDrawingBuffer=false.
+   */
+  public renderExportFrame(includeReticle = false): void {
+    this.renderCurrentParticles(this.pingPong, includeReticle, this.lastClipPlane);
+    this.gl.flush();
   }
 }
