@@ -1,3 +1,8 @@
+/**
+ * MechLab (mech-particle-lab) · 机械专业 3D 手势粒子实验室
+ * Copyright (c) 2026 zxy041013 (https://github.com/zxy041013/mech-particle-lab)
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 import './styles.css';
 import { MECHANICAL_MODELS } from './models';
 import { ParticleEngine } from './engine/ParticleEngine';
@@ -150,6 +155,11 @@ class MechParticleApp {
   private elMeterBackBar = $('meter-back-bar');
 
   constructor() {
+    console.log(
+      '%c MechLab · 3D 手势粒子实验室 %c by @zxy041013 · https://github.com/zxy041013/mech-particle-lab (GNU AGPL-3.0) ',
+      'background:#0b192c;color:#58d5ff;font-weight:700;padding:4px 8px;border-radius:4px 0 0 4px;border:1px solid #58d5ff;',
+      'background:#070d18;color:#e2e8f0;padding:4px 8px;border-radius:0 4px 4px 0;border:1px solid rgba(88,213,255,0.35);'
+    );
     const params = this.applyQueryParams();
     this.isManualStep = params.get('manualStep') === '1';
 
