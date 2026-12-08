@@ -11,7 +11,9 @@ interface SnapTracker {
   armedUntil: number;
   armedPinchDist: number;
   armedMiddleWrist: number;
+  armedMidExt: number;
   armedOtherOpen: number;
+  armedRingPinkyOpen: number;
   prevPinchDist: number;
   prevTime: number;
   lastSnapTime: number;
@@ -88,13 +90,16 @@ export class GestureEngine {
   private smoothedPointer: { x: number; y: number } | null = null;
   private wasPointerPinched = false;
   private lastPinchClickMs = 0;
+  private lastPointTimeMs = -9999;
 
   private createSnapTracker(): SnapTracker {
     return {
       armedUntil: 0,
-      armedPinchDist: 0,
+      armedPinchDist: 1,
       armedMiddleWrist: 0,
+      armedMidExt: 0,
       armedOtherOpen: 0,
+      armedRingPinkyOpen: 0,
       prevPinchDist: 0.5,
       prevTime: 0,
       lastSnapTime: 0,
@@ -185,8 +190,10 @@ export class GestureEngine {
     this.prevTwoHandMidY = null;
     this.smoothedPointer = null;
     this.wasPointerPinched = false;
+    this.lastPointTimeMs = -9999;
     this.committedPose = 'NONE';
     this.candidatePose = 'NONE';
+    this.snapTrackers = [this.createSnapTracker(), this.createSnapTracker()];
   }
 
   public update(nowMs: number, cfg: GestureConfig): GestureFrameResult {
@@ -279,44 +286,102 @@ export class GestureEngine {
       // --- Anti-False-Trigger Finger Snap Detector ---
       const tracker = this.snapTrackers[h];
       const pinchDist = dist3D(sm[4], sm[12]) / palmScale;
+      const idxWrist = dist2D(sm[8], sm[0]) / palmScale;
       const middleWrist = dist2D(sm[12], sm[0]) / palmScale;
+      const rngWrist = dist2D(sm[16], sm[0]) / palmScale;
+      const pnkWrist = dist2D(sm[20], sm[0]) / palmScale;
       const otherOpen = (idxExt + rngExt + pnkExt) / 3;
+      const ringPinkyOpen = (rngExt + pnkExt) * 0.5;
       const dtSec = tracker.prevTime > 0 ? Math.max(0.012, (nowMs - tracker.prevTime) / 1000) : 0.033;
       const pinchVel = (pinchDist - tracker.prevPinchDist) / dtSec;
 
-      // Phase 1: Arm when thumb(4) and middle(12) pinch tightly while hand isn't wide open
-      if (pinchDist < cfg.snapPinchDist && otherOpen < 0.64) {
-        tracker.armedUntil = nowMs + 420;
-        tracker.armedPinchDist = Math.min(pinchDist, tracker.armedPinchDist || pinchDist);
-        tracker.armedMiddleWrist = middleWrist;
-        tracker.armedOtherOpen = otherOpen;
+      // Detect POINT posture early so resting thumb against curled middle NEVER arms a snap!
+      const isThreeCurledNow = midExt <= 0.58 && rngExt <= 0.56 && pnkExt <= 0.58;
+      const idxDominatesNow = idxWrist > Math.max(middleWrist, rngWrist, pnkWrist) * 1.15;
+      const tipThumbIdx = dist2D(sm[4], sm[8]) / palmScale;
+      const tipThumbIdxPip = dist2D(sm[4], sm[6]) / palmScale;
+      const isPinchingIdxNow = tipThumbIdx < 0.42 || tipThumbIdxPip < 0.34;
+      const isPointingNow =
+        rawList.length === 1 &&
+        isThreeCurledNow &&
+        (
+          (idxExt >= 0.46 && (idxExt - midExt >= 0.14 || idxDominatesNow)) ||
+          (this.committedPose === 'POINT' && idxExt >= 0.32 && isPinchingIdxNow)
+        );
+
+      if (isPointingNow) {
+        this.lastPointTimeMs = nowMs;
+        tracker.armedUntil = 0;
+        tracker.armedPinchDist = 1;
       }
 
-      const isArmed = nowMs <= tracker.armedUntil;
+      // Suppress snap during two-hand mode, during POINT, and for 550ms after exiting POINT
+      // so transitioning POINT -> OPEN_PALM to rotate a selected part NEVER falsely snaps!
+      const snapBlocked =
+        rawList.length >= 2 ||
+        isPointingNow ||
+        nowMs - this.lastPointTimeMs < 550;
+
+      // Phase 1: Arm only when thumb(4) and raised middle(12) pinch tightly while hand isn't wide open
+      if (snapBlocked) {
+        tracker.armedUntil = 0;
+        tracker.armedPinchDist = 1;
+      } else if (pinchDist < cfg.snapPinchDist && otherOpen < 0.62 && middleWrist > 0.90) {
+        const wasArmed = nowMs <= tracker.armedUntil;
+        tracker.armedUntil = nowMs + 380;
+        if (!wasArmed) {
+          tracker.armedPinchDist = pinchDist;
+          tracker.armedMiddleWrist = middleWrist;
+          tracker.armedMidExt = midExt;
+          tracker.armedOtherOpen = otherOpen;
+          tracker.armedRingPinkyOpen = ringPinkyOpen;
+        } else {
+          tracker.armedPinchDist = Math.min(pinchDist, tracker.armedPinchDist);
+          tracker.armedMiddleWrist = Math.max(middleWrist, tracker.armedMiddleWrist);
+          tracker.armedMidExt = Math.max(midExt, tracker.armedMidExt);
+          tracker.armedOtherOpen = Math.min(otherOpen, tracker.armedOtherOpen);
+          tracker.armedRingPinkyOpen = Math.min(ringPinkyOpen, tracker.armedRingPinkyOpen);
+        }
+      }
+
+      const isArmed = !snapBlocked && nowMs <= tracker.armedUntil;
       let rawImpulse = 0;
 
-      // Phase 2: Impulsive release edge WITH anti-slow-open veto!
-      // On a true snap, middle finger plunges INWARD toward palm (middleDrop > 0)
-      // while other fingers do NOT fan open together.
+      // Phase 2: Impulsive release edge WITH strict biomechanical anti-open-hand veto!
+      // On a true finger snap, the middle finger MUST plunge INWARD toward the palm (middleDrop >= 0.02,
+      // midExt does NOT extend outward) while ring/pinky/other fingers do NOT fan open.
       if (isArmed && pinchVel > 0) {
         const deltaPinch = pinchDist - tracker.armedPinchDist;
         const middleDrop = tracker.armedMiddleWrist - middleWrist;
+        const midExtRise = midExt - tracker.armedMidExt;
         const otherSpreadDelta = otherOpen - tracker.armedOtherOpen;
+        const ringPinkyDelta = ringPinkyOpen - tracker.armedRingPinkyOpen;
 
-        // Veto factor strongly suppresses slow/fast open-hand gestures
-        const antiOpenFactor = otherSpreadDelta > 0.24 ? 0.22 : 1.0;
-        const plungeBonus = middleDrop > 0.05 ? 1.25 : (middleDrop < -0.08 ? 0.35 : 0.85);
-        rawImpulse = pinchVel * antiOpenFactor * plungeBonus;
+        const isOpeningHand =
+          middleDrop < 0.02 ||
+          midExtRise > 0.14 ||
+          otherSpreadDelta > 0.20 ||
+          ringPinkyDelta > 0.22 ||
+          openness >= cfg.openThreshold - 0.06;
 
-        if (
-          rawImpulse >= cfg.snapVelocity &&
-          deltaPinch >= 0.14 &&
-          otherSpreadDelta < 0.26 &&
-          nowMs - tracker.lastSnapTime > 1100
-        ) {
-          anySnapTriggered = true;
-          tracker.lastSnapTime = nowMs;
+        if (!isOpeningHand) {
+          const plungeBonus = middleDrop > 0.08 ? 1.25 : 1.0;
+          rawImpulse = pinchVel * plungeBonus;
+
+          if (
+            rawImpulse >= cfg.snapVelocity &&
+            deltaPinch >= 0.14 &&
+            nowMs - tracker.lastSnapTime > 1100
+          ) {
+            anySnapTriggered = true;
+            tracker.lastSnapTime = nowMs;
+            tracker.armedUntil = 0;
+            tracker.armedPinchDist = 1;
+          }
+        } else if (midExtRise > 0.18 || ringPinkyDelta > 0.25) {
+          // Immediately disarm once hand clearly starts opening outward
           tracker.armedUntil = 0;
+          tracker.armedPinchDist = 1;
         }
       }
 
