@@ -4,12 +4,16 @@
 > 纯前端 **WebGL2 Transform Feedback**（20 万粒子 60 FPS GPU 物理）+ **本地离线 MediaPipe 21 关键点手势引擎** + 三大真实运动学机械模型 + 分层爆炸图与《机械原理》微卡片。
 
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-58d5ff)](LICENSE)
+![Offline Ready](https://img.shields.io/badge/100%25%20Offline-纯本地离线不传图-34d399)
 ![WebGL2](https://img.shields.io/badge/WebGL2-Transform%20Feedback%20200K-ffc848)
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-21%20Keypoints%20Offline-38ebd6)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Vite-c285ff)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-在线体验-ff6e40)](https://zxy041013.github.io/mech-particle-lab/)
 
 👉 **在线体验地址（GitHub Pages）**：https://zxy041013.github.io/mech-particle-lab/
+
+> **🔒 100% 纯本地离线运行 · 涉密图纸绝不上传云端**  
+> 本项目**零外部 CDN、零云端上传、零 API Key**：WebGL2 20 万粒子渲染、MediaPipe 21 关键点手势识别（`public/mediapipe/`）、OpenCASCADE STEP/STP 解析（`public/occt/`）、IndexedDB 多模型持久化与本地拆件/打包脚本**全部在你自己的浏览器和电脑本地运行**——毕业设计/企业保密图纸绝不外传，断网的答辩教室与展厅大屏照样 60 FPS 稳跑！
 
 ---
 
