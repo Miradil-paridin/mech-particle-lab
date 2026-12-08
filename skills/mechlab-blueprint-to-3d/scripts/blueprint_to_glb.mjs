@@ -437,6 +437,15 @@ function buildPrimitive(prim) {
     const majorR = prim.majorRadius ?? (prim.meanDiameter ? prim.meanDiameter / 2 : 25);
     const tubeR = prim.tubeRadius ?? (prim.wireDiameter ? prim.wireDiameter / 2 : 2.5);
     buildTorusZ(local, majorR, tubeR, prim.segments || 40, 14);
+  } else if (kind === 'sphere' || kind === 'hollow_sphere') {
+    const rOut = prim.outerRadius ?? prim.radius ?? (prim.outerDiameter ? prim.outerDiameter / 2 : (prim.diameter ? prim.diameter / 2 : 25));
+    const lat = prim.latSegments || 20;
+    const lon = prim.lonSegments || 32;
+    buildSphere(local, rOut, lat, lon);
+    const rIn = prim.innerRadius ?? (prim.innerDiameter ? prim.innerDiameter / 2 : 0);
+    if (rIn > 1e-4 && rIn < rOut) {
+      buildSphere(local, rIn, Math.max(12, Math.floor(lat * 0.75)), Math.max(20, Math.floor(lon * 0.75)));
+    }
   } else {
     throw new Error(`不支持的基元类型 kind="${prim.kind}"`);
   }

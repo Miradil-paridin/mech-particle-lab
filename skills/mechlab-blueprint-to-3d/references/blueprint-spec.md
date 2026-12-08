@@ -123,3 +123,15 @@
   "position": [0, 0, 52]
 }
 ```
+
+### 9. `sphere` / `hollow_sphere`（球形阀腔 / 球头 / 铸造空腔）
+```json
+{
+  "kind": "hollow_sphere",
+  "outerDiameter": 64,
+  "innerDiameter": 50,
+  "latSegments": 22,
+  "lonSegments": 36,
+  "position": [0, 0, 0]
+}
+```
