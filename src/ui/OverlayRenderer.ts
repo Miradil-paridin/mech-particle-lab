@@ -1,3 +1,4 @@
+/** Copyright (c) 2026 zxy041013 (https://github.com/zxy041013/mech-particle-lab) | SPDX-License-Identifier: AGPL-3.0-or-later */
 import { MechanicalPartMeta, TrackedHandFrame } from '../types';
 import { projectToScreen, transformPointMat4 } from '../math/mat4';
 import { SnapRippleEffect } from '../vision/VirtualHandChoreographer';
@@ -82,6 +83,21 @@ export class OverlayRenderer {
       return btn;
     });
   }
+  private drawWatermark(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    ctx.font = '500 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.38)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 4;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(
+      'MechLab | GitHub @zxy041013',
+      Math.max(0, this.width - 16),
+      Math.max(0, this.height - 12)
+    );
+    ctx.restore();
+  }
 
   public render(opts: {
     parts: MechanicalPartMeta[];
@@ -110,7 +126,9 @@ export class OverlayRenderer {
     }
     if (opts.handPointer) {
       this.drawHandPointerReticle(ctx, opts.handPointer);
-    }
+    }   
+    this.drawWatermark(ctx);
+    
 
     // 2. Render projected engineering callout leader lines & position clickable pills
     const labelAlpha = opts.showLabels ? Math.min(1, 0.55 + opts.explode * 0.45) : 0;

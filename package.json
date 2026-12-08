@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "author": "zxy041013",
+  "homepage": "https://github.com/zxy041013/mech-particle-lab",
+  "repository": "https://github.com/zxy041013/mech-particle-lab.git",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc --noEmit && vite build",

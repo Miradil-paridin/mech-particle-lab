@@ -3,13 +3,24 @@
 > **全程不碰鼠标键盘，纯手势隔空操控 20 万粒子的机械专业可视化实验**  
 > 纯前端 **WebGL2 Transform Feedback**（20 万粒子 60 FPS GPU 物理）+ **本地离线 MediaPipe 21 关键点手势引擎** + 三大真实运动学机械模型 + 分层爆炸图与《机械原理》微卡片。
 
-![License](https://img.shields.io/badge/license-MIT-58d5ff)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-58d5ff)](LICENSE)
 ![WebGL2](https://img.shields.io/badge/WebGL2-Transform%20Feedback%20200K-ffc848)
 ![MediaPipe](https://img.shields.io/badge/MediaPipe-21%20Keypoints%20Offline-38ebd6)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Vite-c285ff)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-在线体验-ff6e40)](https://zxy041013.github.io/mech-particle-lab/)
 
 👉 **在线体验地址（GitHub Pages）**：https://zxy041013.github.io/mech-particle-lab/
+
+---
+
+## 原创声明与使用规范
+
+- **原创作者**：本项目由 **[@zxy041013](https://github.com/zxy041013)** 原创设计与开发，官方仓库唯一地址为：https://github.com/zxy041013/mech-particle-lab
+- **开源协议**：本项目采用 **[GNU AGPL-3.0（Affero General Public License v3.0）](LICENSE)** 开源协议。
+- **署名与传播要求**：
+  - 欢迎学习、教学演示、Fork 与二次开发；
+  - 任何形式的**二次开发、线上部署（含网页托管、展厅/课堂大屏部署）以及录制发布短视频或图文演示**，均须清晰保留原作者署名（`@zxy041013`）与原仓库链接（`https://github.com/zxy041013/mech-particle-lab`）；
+  - 根据 GNU AGPL-3.0 协议，若您修改本项目代码并对外提供网络服务/在线访问，须以相同 AGPL-3.0 协议同步向用户公开修改后的完整源代码。
 
 ---
 
@@ -159,4 +170,4 @@ mech-particle-lab/
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源，欢迎机械工程师生、开发者 Fork、二创或用于专业宣传与教学演示。
+本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0-or-later)](LICENSE) 开源（Copyright © 2026 [zxy041013](https://github.com/zxy041013)）。欢迎机械工程师生与开发者在遵守协议与保留原创署名的前提下学习、二创或用于专业宣传与教学演示。

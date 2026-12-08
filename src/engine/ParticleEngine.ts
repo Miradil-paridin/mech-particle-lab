@@ -1,3 +1,4 @@
+/** Copyright (c) 2026 zxy041013 (https://github.com/zxy041013/mech-particle-lab) | SPDX-License-Identifier: AGPL-3.0-or-later */
 import { MAX_PART_MATRICES, MechanicalModelDef } from '../types';
 import {
   copyMat4,
