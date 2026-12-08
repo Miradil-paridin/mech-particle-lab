@@ -1114,6 +1114,70 @@ body.clean-mode #principle-card {
   box-shadow: 0 0 18px rgba(255, 200, 72, 0.24);
 }
 
+.icon-btn.render-mode-btn {
+  border-color: rgba(88, 213, 255, 0.42);
+  background: rgba(88, 213, 255, 0.11);
+  color: #d6f4ff;
+}
+
+.icon-btn.render-mode-btn:hover {
+  border-color: rgba(88, 213, 255, 0.72);
+  background: rgba(88, 213, 255, 0.18);
+}
+
+.principle-speak-btn.isolated {
+  border-color: rgba(56, 235, 214, 0.65);
+  background: rgba(56, 235, 214, 0.18);
+  color: #88fff1;
+}
+
+/* Ultra-Minimal Bottom-Right Standard Engineering View Strip */
+.view-presets {
+  position: fixed;
+  right: 16px;
+  bottom: 36px;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(8, 13, 24, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  transition: opacity 0.25s ease;
+}
+
+body.clean-mode .view-presets {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.view-preset-btn {
+  width: 26px;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(202, 219, 242, 0.66);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.view-preset-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.view-preset-btn.active {
+  color: #04131f;
+  background: linear-gradient(135deg, #7be2ff, #38ebd6);
+  box-shadow: 0 0 10px rgba(88, 213, 255, 0.35);
+}
+
 /* Floating Real-Time Holographic CT Slice Bar */
 .slice-bar {
   position: fixed;

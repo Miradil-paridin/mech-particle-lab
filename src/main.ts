@@ -5,7 +5,7 @@
  */
 import './styles.css';
 import { MECHANICAL_MODELS } from './models';
-import { ParticleEngine } from './engine/ParticleEngine';
+import { ParticleEngine, ParticleRenderMode } from './engine/ParticleEngine';
 import { GestureEngine } from './vision/GestureEngine';
 import {
   SnapRippleEffect,
@@ -83,6 +83,11 @@ class MechParticleApp {
   private clipInvert = false;
   private clipAutoScan = false;
   private clipScanPhase = 0;
+
+  // Clarity render mode, single-part isolation & standard engineering view lock
+  private renderMode: ParticleRenderMode = 'crisp';
+  private isolateSelected = false;
+  private viewPresetLocked = false;
 
   // Part spotlight, in-place single-part rotation & principle card state
   private selectedPartId: number | null = null;
@@ -296,6 +301,9 @@ class MechParticleApp {
     this.targetYaw = m.defaultYaw;
     this.targetPitch = m.defaultPitch;
     this.targetZoom = m.defaultZoom;
+    this.viewPresetLocked = false;
+    this.syncViewPresetButtons('iso');
+    this.setIsolateSelected(false);
 
     if (this.mode === 'slow_explain') {
       this.selectPart(0, false);
@@ -363,6 +371,7 @@ class MechParticleApp {
 
   private clearPartSelection(): void {
     this.selectedPartId = null;
+    this.setIsolateSelected(false);
     this.targetPartYaw = 0;
     this.targetPartPitch = 0;
     this.partYaw = 0;
@@ -373,6 +382,46 @@ class MechParticleApp {
     if (this.mode === 'assembled') {
       this.targetExplode = 0;
     }
+  }
+
+  private setIsolateSelected(on: boolean): void {
+    this.isolateSelected = on && this.selectedPartId !== null;
+    this.engine.isolateSelected = this.isolateSelected;
+    const btn = document.getElementById('btn-isolate-part');
+    if (btn) {
+      btn.classList.toggle('isolated', this.isolateSelected);
+      btn.textContent = this.isolateSelected ? '👁 显示整机' : '🎯 仅看此件';
+    }
+  }
+
+  private syncViewPresetButtons(activeView: 'front' | 'top' | 'left' | 'iso' | null): void {
+    document.querySelectorAll<HTMLButtonElement>('.view-preset-btn').forEach((btn) => {
+      btn.classList.toggle('active', activeView !== null && btn.dataset.view === activeView);
+    });
+  }
+
+  private cycleRenderMode(): void {
+    const order: ParticleRenderMode[] = ['crisp', 'blueprint', 'nebula'];
+    const next = order[(order.indexOf(this.renderMode) + 1) % order.length];
+    this.renderMode = next;
+    this.engine.renderMode = next;
+    const meta: Record<ParticleRenderMode, { label: string; toast: string }> = {
+      crisp: {
+        label: '💎 精密实体',
+        toast: '💎 精密实体模式 · 开启真实深度遮挡与锐边立体着色',
+      },
+      blueprint: {
+        label: '📐 CAD 蓝图',
+        toast: '📐 CAD 工程蓝图模式 · 高亮锐边棱线透视',
+      },
+      nebula: {
+        label: '✨ 全息星云',
+        toast: '✨ 全息星云模式 · 经典粒子光晕效果',
+      },
+    };
+    $('render-mode-label').textContent = meta[next].label;
+    this.sound.playClick();
+    this.showToast(meta[next].toast, 2.4);
   }
 
   private setInspectRotateMode(mode: 'part' | 'assembly'): void {
@@ -996,9 +1045,56 @@ class MechParticleApp {
       this.showToast('3D 视角已回正');
     });
 
-    // Principle Card controls (close, stepper, voice intro, single-part left/right rotation!)
+    // Principle Card controls (close, stepper, isolate, voice intro, single-part left/right rotation!)
     $('btn-close-principle').addEventListener('click', () => this.clearPartSelection());
+    $('btn-isolate-part').addEventListener('click', () => {
+      if (this.selectedPartId === null) return;
+      this.setIsolateSelected(!this.isolateSelected);
+      this.sound.playClick();
+      this.showToast(
+        this.isolateSelected ? '🎯 已进入孤立查看：仅显示当前零件' : '👁 已恢复整机显示',
+        2.0
+      );
+    });
     $('btn-speak-part').addEventListener('click', () => this.toggleSpeakSelectedPart());
+
+    // Render Clarity Mode cycling (Crisp CAD Solid / CAD Blueprint / Holographic Nebula)
+    $('btn-render-mode').addEventListener('click', () => this.cycleRenderMode());
+
+    // Standard Engineering View Presets (Front / Top / Left / Isometric)
+    $('view-presets').querySelectorAll<HTMLButtonElement>('.view-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = (btn.dataset.view || 'iso') as 'front' | 'top' | 'left' | 'iso';
+        this.autoDemo = false;
+        this.stopVirtualHandShow();
+        $('btn-demo').classList.remove('active');
+        const m = this.currentModel;
+        if (view === 'front') {
+          this.targetYaw = 0;
+          this.targetPitch = 0;
+          this.viewPresetLocked = true;
+          this.showToast('🧊 主视图（正视）· 已锁定水平视角', 1.8);
+        } else if (view === 'top') {
+          this.targetYaw = 0;
+          this.targetPitch = 1.46;
+          this.viewPresetLocked = true;
+          this.showToast('🧊 俯视图（顶视）· 已锁定垂直俯视', 1.8);
+        } else if (view === 'left') {
+          this.targetYaw = -Math.PI / 2;
+          this.targetPitch = 0;
+          this.viewPresetLocked = true;
+          this.showToast('🧊 左视图（侧视）· 已锁定侧视视角', 1.8);
+        } else {
+          this.targetYaw = m.defaultYaw;
+          this.targetPitch = m.defaultPitch;
+          this.targetZoom = m.defaultZoom;
+          this.viewPresetLocked = false;
+          this.showToast('🧊 等轴测视角（已恢复默认）', 1.8);
+        }
+        this.syncViewPresetButtons(view);
+        this.sound.playClick();
+      });
+    });
     $('btn-prev-part').addEventListener('click', () => this.stepSelectedPart(-1));
     $('btn-next-part').addEventListener('click', () => this.stepSelectedPart(1));
 
@@ -1192,8 +1288,12 @@ class MechParticleApp {
         this.targetPartPitch = Math.max(-1.25, Math.min(1.25, this.targetPartPitch + dy * 0.0075));
       } else {
         // Rotate the whole 3D mechanical assembly smoothly 360°
+        if (this.viewPresetLocked) {
+          this.viewPresetLocked = false;
+          this.syncViewPresetButtons(null);
+        }
         this.targetYaw -= dx * 0.0068;
-        this.targetPitch = Math.max(-1.05, Math.min(1.05, this.targetPitch + dy * 0.0055));
+        this.targetPitch = Math.max(-1.46, Math.min(1.46, this.targetPitch + dy * 0.0055));
       }
     });
 
@@ -1270,6 +1370,7 @@ class MechParticleApp {
         this.switchModel(this.modelIndex + 1, true, '🫰 响指触发 · 切换下一个机械机构');
       }
       else if (key === 'c') void this.toggleCamera();
+      else if (key === 'v') this.cycleRenderMode();
       else if (key === 'x') $('btn-slice').click();
       else if (key === 'l') $('btn-labels').click();
       else if (key === 'm') $('btn-sound').click();
@@ -1569,7 +1670,7 @@ class MechParticleApp {
         const next = ((this.selectedPartId ?? -1) + 1) % parts.length;
         this.selectPart(next, false);
       }
-    } else if (!this.isDragging && !this.autoDemo && !this.virtualHand.active && activeHands.length === 0) {
+    } else if (!this.isDragging && !this.autoDemo && !this.virtualHand.active && activeHands.length === 0 && !this.viewPresetLocked) {
       this.targetYaw += dt * 0.075;
     }
 
@@ -1648,6 +1749,7 @@ class MechParticleApp {
       isVirtualHand: isVirtual,
       cleanMode: this.cleanMode,
       hasPrincipleCard: hasCard,
+      isolateSelected: this.isolateSelected,
     });
 
     return virtualFinished;

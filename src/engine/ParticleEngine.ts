@@ -18,6 +18,8 @@ import { PARTICLE_STRIDE } from '../models/primitives';
 const MAX_PARTICLES = 200000;
 const DYNAMIC_STRIDE = 11; // pos(3) + vel(3) + color(3) + sizeSeed(2)
 
+export type ParticleRenderMode = 'crisp' | 'blueprint' | 'nebula';
+
 const UPDATE_VS = `#version 300 es
 precision highp float;
 
@@ -36,6 +38,7 @@ uniform float u_dt;
 uniform float u_time;
 uniform float u_explode;
 uniform float u_morphPulse;
+uniform float u_shimmerScale;
 uniform vec3 u_handWorld;
 uniform float u_handStrength;
 
@@ -51,9 +54,9 @@ void main() {
   // Exact rigid/kinematic part transform + per-particle explode offset
   vec3 target = (u_partMatrices[idx] * vec4(a_localPos, 1.0)).xyz + a_explodeOffset * u_explode;
 
-  // Subtle holographic breathing micro-shimmer
+  // Subtle breathing shimmer (greatly reduced in Crisp/Blueprint CAD modes for razor-sharp edges)
   float phase = seed * 62.8318 + u_time * (1.8 + seed * 1.4);
-  target += vec3(sin(phase), cos(phase * 1.13), sin(phase * 0.77)) * (0.0026 + 0.006 * u_morphPulse);
+  target += vec3(sin(phase), cos(phase * 1.13), sin(phase * 0.77)) * (0.0026 * u_shimmerScale + 0.006 * u_morphPulse);
 
   vec3 toTarget = target - a_pos;
   float stiffness = mix(42.0, 14.5, u_morphPulse);
@@ -102,6 +105,7 @@ void main() { discard; }
 
 const RENDER_VS = `#version 300 es
 precision highp float;
+precision highp int;
 
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_vel;
@@ -116,11 +120,27 @@ uniform float u_sizeScale;
 uniform float u_highlightMask[${MAX_PART_MATRICES}];
 uniform float u_time;
 uniform vec4 u_clipPlane;
+uniform int u_renderMode; // 0 = crisp CAD solid, 1 = CAD blueprint wireframe, 2 = classic nebula glow
+uniform float u_isolate;  // 1.0 hides non-highlighted parts completely
 
 out vec3 v_color;
 out float v_alpha;
+out float v_edgeFlag;
 
 void main() {
+  int idx = clamp(int(a_partMeta.x + 0.5), 0, ${MAX_PART_MATRICES - 1});
+  float hl = u_highlightMask[idx];
+
+  // Part isolation mode: hide non-selected parts cleanly
+  if (u_isolate > 0.5 && hl < 0.9) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    v_color = vec3(0.0);
+    v_alpha = 0.0;
+    v_edgeFlag = 0.0;
+    return;
+  }
+
   float clipRim = 0.0;
   if (dot(u_clipPlane.xyz, u_clipPlane.xyz) > 0.5) {
     float sd = dot(a_pos, u_clipPlane.xyz) - u_clipPlane.w;
@@ -129,51 +149,102 @@ void main() {
       gl_PointSize = 0.0;
       v_color = vec3(0.0);
       v_alpha = 0.0;
+      v_edgeFlag = 0.0;
       return;
     }
     clipRim = smoothstep(0.095, 0.0, abs(sd));
   }
-
-  int idx = clamp(int(a_partMeta.x + 0.5), 0, ${MAX_PART_MATRICES - 1});
-  float hl = u_highlightMask[idx];
 
   vec4 viewPos = u_view * vec4(a_pos, 1.0);
   gl_Position = u_mvp * vec4(a_pos, 1.0);
 
   float depth = max(1.6, -viewPos.z);
   float speedGlow = clamp(length(a_vel) * 0.055, 0.0, 0.45);
-  float twinkle = 0.90 + 0.10 * sin(u_time * 3.1 + a_sizeSeed.y * 40.0);
+  float edgeBoost = smoothstep(1.06, 1.24, a_partMeta.y);
+  v_edgeFlag = edgeBoost;
 
-  float basePt = (10.6 / depth) * a_sizeSeed.x * u_sizeScale * u_dpr;
-  float rimScale = 1.0 + clipRim * 0.65;
-  gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.18 : 1.0) * rimScale, 1.15 * u_dpr, 13.5 * u_dpr);
+  if (u_renderMode == 0) {
+    // Mode 0: Crisp Solid CAD Point-Cloud (real depth occlusion + directional depth contrast + sharp edges)
+    float basePt = (10.2 / depth) * clamp(a_sizeSeed.x, 0.72, 1.38) * u_sizeScale * u_dpr;
+    float rimScale = 1.0 + clipRim * 0.55;
+    gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.12 : 1.0) * rimScale, 1.45 * u_dpr, 11.5 * u_dpr);
 
-  float depthFade = clamp(1.26 - (depth - 3.5) * 0.068, 0.56, 1.24);
-  vec3 baseCol = a_color * (1.02 + speedGlow) * twinkle * (hl > 1.1 ? 1.28 : 1.0);
-  v_color = mix(baseCol, vec3(1.0, 0.86, 0.36) * 1.32, clipRim * 0.90);
-  v_alpha = clamp(0.48 * depthFade * hl + speedGlow * 0.24 + clipRim * 0.45, 0.14, 0.98);
+    // Pseudo-3D directional & depth studio lighting so front surfaces pop crisply over rear surfaces
+    float frontLight = clamp(1.22 - (depth - 3.6) * 0.145, 0.42, 1.26);
+    float topLight = clamp(0.84 + a_pos.y * 0.14 + a_pos.x * 0.06, 0.62, 1.18);
+    float hlMult = hl > 1.1 ? 1.24 : (hl < 0.9 ? 0.44 : 1.0);
+    vec3 crispCol = a_color * frontLight * topLight * hlMult * (1.0 + edgeBoost * 0.24 + speedGlow * 0.35);
+    crispCol = mix(crispCol, vec3(1.0, 0.88, 0.38) * 1.28, clipRim * 0.92);
+    v_color = crispCol;
+    v_alpha = clamp((hl < 0.9 ? 0.38 : 0.96) + clipRim * 0.04, 0.28, 1.0);
+  } else if (u_renderMode == 1) {
+    // Mode 1: CAD Engineering Blueprint (sharp crease lines luminous cyan-white, flat faces subtle translucent navy)
+    float isFeature = max(edgeBoost, clipRim);
+    float basePt = (mix(7.4, 10.6, isFeature) / depth) * clamp(a_sizeSeed.x, 0.72, 1.38) * u_sizeScale * u_dpr;
+    gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.15 : 1.0), 1.1 * u_dpr, 10.5 * u_dpr);
+
+    float frontLight = clamp(1.18 - (depth - 3.6) * 0.13, 0.40, 1.22);
+    vec3 skinCol = mix(vec3(0.08, 0.22, 0.42), a_color * 0.48, 0.35) * frontLight;
+    vec3 lineCol = mix(vec3(0.42, 0.90, 1.0), a_color * 1.28 + vec3(0.18), 0.42) * frontLight;
+    vec3 bpCol = mix(skinCol, lineCol, isFeature);
+    bpCol = mix(bpCol, vec3(1.0, 0.86, 0.36) * 1.32, clipRim * 0.92);
+    v_color = bpCol * (hl > 1.1 ? 1.25 : (hl < 0.9 ? 0.36 : 1.0));
+    v_alpha = clamp(mix(0.32, 0.96, isFeature) * (hl < 0.9 ? 0.38 : 1.0), 0.14, 0.98);
+  } else {
+    // Mode 2: Classic Holographic Nebula (soft additive starlight glow)
+    float twinkle = 0.90 + 0.10 * sin(u_time * 3.1 + a_sizeSeed.y * 40.0);
+    float basePt = (10.6 / depth) * a_sizeSeed.x * u_sizeScale * u_dpr;
+    float rimScale = 1.0 + clipRim * 0.65;
+    gl_PointSize = clamp(basePt * (hl > 1.1 ? 1.18 : 1.0) * rimScale, 1.15 * u_dpr, 13.5 * u_dpr);
+
+    float depthFade = clamp(1.26 - (depth - 3.5) * 0.068, 0.56, 1.24);
+    vec3 baseCol = a_color * (1.02 + speedGlow) * twinkle * (hl > 1.1 ? 1.28 : 1.0);
+    v_color = mix(baseCol, vec3(1.0, 0.86, 0.36) * 1.32, clipRim * 0.90);
+    v_alpha = clamp(0.48 * depthFade * hl + speedGlow * 0.24 + clipRim * 0.45, 0.14, 0.98);
+  }
 }
 `;
 
 const RENDER_FS = `#version 300 es
 precision highp float;
+precision highp int;
+
+uniform int u_renderMode;
 
 in vec3 v_color;
 in float v_alpha;
+in float v_edgeFlag;
 
 out vec4 fragColor;
 
 void main() {
   vec2 p = gl_PointCoord - vec2(0.5);
   float d2 = dot(p, p);
-  if (d2 > 0.25) discard;
 
-  float core = exp(-d2 * 22.0);
-  float halo = exp(-d2 * 6.5) * 0.34;
-  float intensity = core + halo;
-
-  vec3 col = v_color * intensity + vec3(0.20, 0.26, 0.35) * core * 0.28;
-  fragColor = vec4(col, v_alpha * intensity);
+  if (u_renderMode == 0) {
+    // Crisp solid micro-bead with subtle spherical specular highlight (no milky blur!)
+    if (d2 > 0.22) discard;
+    float zSphere = sqrt(max(0.0, 0.22 - d2)) / 0.469;
+    float shade = 0.72 + 0.34 * zSphere;
+    float spec = pow(max(0.0, 1.0 - length(p + vec2(0.11, 0.11)) * 2.6), 3.0) * (0.18 + 0.16 * v_edgeFlag);
+    float edgeAA = smoothstep(0.22, 0.15, d2);
+    vec3 col = v_color * shade + vec3(spec);
+    fragColor = vec4(col, v_alpha * edgeAA);
+  } else if (u_renderMode == 1) {
+    // Crisp CAD blueprint dot
+    if (d2 > 0.21) discard;
+    float edgeAA = smoothstep(0.21, 0.11, d2);
+    vec3 col = v_color * (0.86 + 0.26 * edgeAA);
+    fragColor = vec4(col, v_alpha * edgeAA);
+  } else {
+    // Classic glowing holographic nebula splat
+    if (d2 > 0.25) discard;
+    float core = exp(-d2 * 22.0);
+    float halo = exp(-d2 * 6.5) * 0.34;
+    float intensity = core + halo;
+    vec3 col = v_color * intensity + vec3(0.20, 0.26, 0.35) * core * 0.28;
+    fragColor = vec4(col, v_alpha * intensity);
+  }
 }
 `;
 
@@ -236,6 +307,8 @@ export class ParticleEngine {
   private readonly sliceFrameData = new Float32Array(28 * 4); // 14 line segments (28 verts * 4 floats)
   private lastClipPlane: [number, number, number, number] | null = null;
   private lastWallTime = 0;
+  public renderMode: ParticleRenderMode = 'crisp';
+  public isolateSelected = false;
 
   private pingPong = 0;
   private currentModelIdx = 0;
@@ -247,6 +320,7 @@ export class ParticleEngine {
   private uUpdateTime!: WebGLUniformLocation | null;
   private uUpdateExplode!: WebGLUniformLocation | null;
   private uUpdateMorph!: WebGLUniformLocation | null;
+  private uUpdateShimmer!: WebGLUniformLocation | null;
   private uUpdateHandPos!: WebGLUniformLocation | null;
   private uUpdateHandStr!: WebGLUniformLocation | null;
 
@@ -257,6 +331,8 @@ export class ParticleEngine {
   private uRenderHighlight!: WebGLUniformLocation | null;
   private uRenderTime!: WebGLUniformLocation | null;
   private uRenderClipPlane!: WebGLUniformLocation | null;
+  private uRenderMode!: WebGLUniformLocation | null;
+  private uRenderIsolate!: WebGLUniformLocation | null;
 
   private uReticleMvp!: WebGLUniformLocation | null;
   private uReticleColor!: WebGLUniformLocation | null;
@@ -279,6 +355,7 @@ export class ParticleEngine {
   ) {
     const gl = canvas.getContext('webgl2', {
       alpha: true,
+      depth: true,
       antialias: false,
       powerPreference: 'high-performance',
       premultipliedAlpha: true,
@@ -354,6 +431,7 @@ export class ParticleEngine {
     this.uUpdateTime = gl.getUniformLocation(this.updateProgram, 'u_time');
     this.uUpdateExplode = gl.getUniformLocation(this.updateProgram, 'u_explode');
     this.uUpdateMorph = gl.getUniformLocation(this.updateProgram, 'u_morphPulse');
+    this.uUpdateShimmer = gl.getUniformLocation(this.updateProgram, 'u_shimmerScale');
     this.uUpdateHandPos = gl.getUniformLocation(this.updateProgram, 'u_handWorld');
     this.uUpdateHandStr = gl.getUniformLocation(this.updateProgram, 'u_handStrength');
 
@@ -364,6 +442,8 @@ export class ParticleEngine {
     this.uRenderHighlight = gl.getUniformLocation(this.renderProgram, 'u_highlightMask[0]');
     this.uRenderTime = gl.getUniformLocation(this.renderProgram, 'u_time');
     this.uRenderClipPlane = gl.getUniformLocation(this.renderProgram, 'u_clipPlane');
+    this.uRenderMode = gl.getUniformLocation(this.renderProgram, 'u_renderMode');
+    this.uRenderIsolate = gl.getUniformLocation(this.renderProgram, 'u_isolate');
 
     this.uReticleMvp = gl.getUniformLocation(this.reticleProgram, 'u_mvp');
     this.uReticleColor = gl.getUniformLocation(this.reticleProgram, 'u_color');
@@ -771,6 +851,7 @@ export class ParticleEngine {
     for (let i = 0; i < n; i++) {
       const o = i * 7;
       const mIdx = Math.min(MAX_PART_MATRICES - 1, Math.max(0, Math.round(samples[o + 6])));
+      if (this.isolateSelected && this.highlightMask[mIdx] < 0.9) continue;
       const [tx, ty, tz] = transformPointMat4(
         this.partMatrices,
         mIdx * 16,
@@ -903,6 +984,7 @@ export class ParticleEngine {
     gl.uniform1f(this.uUpdateTime, opts.wallTime);
     gl.uniform1f(this.uUpdateExplode, opts.explode);
     gl.uniform1f(this.uUpdateMorph, this.morphPulse);
+    gl.uniform1f(this.uUpdateShimmer, this.renderMode === 'nebula' ? 1.0 : 0.18);
     gl.uniform3f(this.uUpdateHandPos, opts.handWorld[0], opts.handWorld[1], opts.handWorld[2]);
     gl.uniform1f(this.uUpdateHandStr, opts.handStrength);
 
@@ -932,12 +1014,18 @@ export class ParticleEngine {
     clipPlane: [number, number, number, number] | null
   ): void {
     const gl = this.gl;
+    const modeInt = this.renderMode === 'crisp' ? 0 : this.renderMode === 'blueprint' ? 1 : 2;
+    const useDepth = modeInt === 0;
+
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.disable(gl.DEPTH_TEST);
+    gl.clearDepth(1.0);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.BLEND);
 
     if (includeReticle) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.useProgram(this.reticleProgram);
       gl.uniformMatrix4fv(this.uReticleMvp, false, this.mvpMat);
@@ -947,12 +1035,19 @@ export class ParticleEngine {
       gl.bindVertexArray(null);
     }
 
-    if (clipPlane) {
-      this.drawSliceFrame(clipPlane);
+    if (useDepth) {
+      // Real WebGL2 Z-buffer occlusion eliminates front/back glowing fog overlap!
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      // Separate alpha blend ensures transparent-background PNG exports retain crisp glowing alpha!
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    // Separate alpha blend ensures transparent-background PNG exports retain crisp glowing alpha!
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.renderProgram);
     gl.uniformMatrix4fv(this.uRenderMvp, false, this.mvpMat);
     gl.uniformMatrix4fv(this.uRenderView, false, this.viewMat);
@@ -961,6 +1056,8 @@ export class ParticleEngine {
     gl.uniform1f(this.uRenderSizeScale, densityComp);
     gl.uniform1fv(this.uRenderHighlight, this.highlightMask);
     gl.uniform1f(this.uRenderTime, this.lastWallTime);
+    gl.uniform1i(this.uRenderMode, modeInt);
+    gl.uniform1f(this.uRenderIsolate, this.isolateSelected ? 1.0 : 0.0);
     if (clipPlane) {
       gl.uniform4f(this.uRenderClipPlane, clipPlane[0], clipPlane[1], clipPlane[2], clipPlane[3]);
     } else {
@@ -970,6 +1067,14 @@ export class ParticleEngine {
     gl.bindVertexArray(this.renderVAOs[this.currentModelIdx][bufferIdx]);
     gl.drawArrays(gl.POINTS, 0, this.activeParticleCount);
     gl.bindVertexArray(null);
+
+    // Draw CT slice wireframe on top (respecting depth if enabled, or crisp overlay)
+    if (clipPlane) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      this.drawSliceFrame(clipPlane);
+    }
+    gl.depthMask(true);
   }
 
   /**

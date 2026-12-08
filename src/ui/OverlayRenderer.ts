@@ -112,6 +112,7 @@ export class OverlayRenderer {
     isVirtualHand?: boolean;
     cleanMode: boolean;
     hasPrincipleCard: boolean;
+    isolateSelected?: boolean;
   }): void {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -211,7 +212,9 @@ export class OverlayRenderer {
       const el = this.calloutEls[i];
       if (!el) continue;
 
-      if (!item.visible) {
+      const isHiddenByIsolate =
+        Boolean(opts.isolateSelected) && opts.selectedPartId !== null && item.part.id !== opts.selectedPartId;
+      if (!item.visible || isHiddenByIsolate) {
         el.style.display = 'none';
         continue;
       }

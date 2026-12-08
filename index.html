@@ -82,6 +82,10 @@
           </div>
         </div>
 
+        <button class="icon-btn render-mode-btn" id="btn-render-mode" title="切换画质风格：精密实体 / CAD 蓝图 / 全息星云 (快捷键 V)">
+          <span class="btn-label" id="render-mode-label">💎 精密实体</span>
+        </button>
+
         <button class="icon-btn" id="btn-slice" title="X/Y/Z 实时全息 CT 动态剖切 (快捷键 X)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12h18" />
@@ -320,6 +324,7 @@
             <span class="principle-en" id="p-en">Sun Gear</span>
           </div>
           <div class="principle-header-actions">
+            <button class="principle-speak-btn" id="btn-isolate-part" title="隐藏其他部件，仅单独查看当前零件">🎯 仅看此件</button>
             <button class="principle-speak-btn" id="btn-speak-part" title="语音朗读当前零件介绍">🔊 朗读</button>
             <button class="principle-close" id="btn-close-principle" title="关闭原理卡片">×</button>
           </div>
@@ -411,6 +416,14 @@
           </div>
           <div class="drop-tip">可一次多选或拖入配套文件（.bin / .mtl / 贴图 / mechlab.manifest.json），全程本地浏览器处理</div>
         </div>
+      </div>
+
+      <!-- Ultra-Minimal Engineering Standard View Preset Strip (Front / Top / Left / Iso) -->
+      <div id="view-presets" class="view-presets glass-fade" role="group" aria-label="标准工程三视图视角">
+        <button type="button" class="view-preset-btn" data-view="front" title="主视图（正视）">主</button>
+        <button type="button" class="view-preset-btn" data-view="top" title="俯视图（顶视）">俯</button>
+        <button type="button" class="view-preset-btn" data-view="left" title="左视图（侧视）">左</button>
+        <button type="button" class="view-preset-btn active" data-view="iso" title="等轴测视角（恢复默认）">轴</button>
       </div>
 
       <!-- Subtle Bottom-Left Original Attribution Link -->
